@@ -1,0 +1,12 @@
+{
+  "name": "pokeafk-multi-launcher",
+  "version": "1.0.0",
+  "description": "Ultra-lightweight multi-account launcher for PokeAFK on Windows using Tauri v2 and native WebView2",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

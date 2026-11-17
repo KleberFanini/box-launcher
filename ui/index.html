@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PokeAFK Sidebar</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <!-- Header / Brand Logo -->
+    <div class="brand" title="PokeAFK Multi-Launcher">
+      <div class="pokeball-icon">
+        <div class="pokeball-top"></div>
+        <div class="pokeball-center"></div>
+        <div class="pokeball-bottom"></div>
+      </div>
+      <span class="brand-tag">AFK</span>
+    </div>
+
+    <!-- Contas C1 - C4 -->
+    <nav class="account-list">
+      <button class="account-btn active" id="btn-c1" data-account="1" title="Conta 1 (Ctrl+1)">
+        <span class="active-indicator"></span>
+        <span class="btn-text">C1</span>
+        <span class="status-dot online"></span>
+      </button>
+
+      <button class="account-btn" id="btn-c2" data-account="2" title="Conta 2 (Ctrl+2)">
+        <span class="active-indicator"></span>
+        <span class="btn-text">C2</span>
+        <span class="status-dot online"></span>
+      </button>
+
+      <button class="account-btn" id="btn-c3" data-account="3" title="Conta 3 (Ctrl+3)">
+        <span class="active-indicator"></span>
+        <span class="btn-text">C3</span>
+        <span class="status-dot online"></span>
+      </button>
+
+      <button class="account-btn" id="btn-c4" data-account="4" title="Conta 4 (Ctrl+4)">
+        <span class="active-indicator"></span>
+        <span class="btn-text">C4</span>
+        <span class="status-dot online"></span>
+      </button>
+    </nav>
+
+    <div class="divider"></div>
+
+    <!-- Controles de Janela e Layout -->
+    <div class="controls-list">
+      <!-- Modo Grid 2x2 -->
+      <button class="tool-btn" id="btn-grid" title="Modo Grid 2x2 (Ctrl+G)">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+        </svg>
+        <span class="badge-label">2x2</span>
+      </button>
+
+      <!-- Reload Active -->
+      <button class="tool-btn" id="btn-reload" title="Recarregar Ativa (Ctrl+R)">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+        </svg>
+      </button>
+
+      <!-- Mute All -->
+      <button class="tool-btn" id="btn-mute" title="Mutar/Desmutar Áudio">
+        <!-- Ícone Volume Normal -->
+        <svg class="icon icon-volume-high" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        </svg>
+        <!-- Ícone Mudo (oculto por padrão) -->
+        <svg class="icon icon-volume-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Status Footer -->
+    <div class="footer">
+      <div class="idle-shield" title="Anti-Throttling Ativo (Farm sem perda de FPS)">
+        <svg class="shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+        </svg>
+      </div>
+    </div>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>

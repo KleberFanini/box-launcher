@@ -1,0 +1,24 @@
+# Rust / Cargo
+**/target/
+Cargo.lock
+
+# Node / Tauri
+**/node_modules/
+**/dist/
+
+# Logs e arquivos de teste temporários
+*.log
+stderr.txt
+stdout.txt
+test_run.ps1
+check_symbols.js
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Perfis locais do WebView2
+**/profiles/
