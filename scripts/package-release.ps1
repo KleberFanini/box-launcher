@@ -35,13 +35,8 @@ if (-not (Test-Path $LauncherExe) -or -not (Test-Path $LoaderDll)) {
 
 # 4. Copia o Iniciador para a pasta dist
 $IniciadorDest = "$DistDir\PokeAFK_Iniciador.exe"
-if (Test-Path $IniciadorDest) {
-    Remove-Item -Force $IniciadorDest
-}
-Write-Host "SRC: $IniciadorSource (exists: $(Test-Path $IniciadorSource))"
-Write-Host "DEST: $IniciadorDest"
-Copy-Item -LiteralPath $IniciadorSource -Destination $IniciadorDest -Force
-Write-Host "[OK] Iniciador gerado: $IniciadorDest ($([math]::Round((Get-Item $IniciadorDest).Length / 1KB, 1)) KB)" -ForegroundColor Green
+cmd /c copy /y "$IniciadorSource" "$IniciadorDest" | Out-Null
+Write-Host "[OK] Iniciador gerado: $IniciadorDest ($([math]::Round((Get-Item -LiteralPath $IniciadorDest).Length / 1KB, 1)) KB)" -ForegroundColor Green
 
 # 5. Gera o launcher-files.zip (para hospedar no GitHub Releases / Servidor)
 $ZipBundle = "$DistDir\launcher-files.zip"
@@ -50,7 +45,7 @@ Compress-Archive -Path $LauncherExe, $LoaderDll -DestinationPath $ZipBundle -For
 Write-Host "[OK] Pacote remoto gerado: $ZipBundle ($([math]::Round((Get-Item $ZipBundle).Length / 1MB, 2)) MB)" -ForegroundColor Green
 
 # 6. Gera o iniciador_config.json de exemplo
-$ConfigUrl = if ($DownloadUrl) { $DownloadUrl } else { "https://github.com/SEU_USUARIO/pokeafk-multi-launcher/releases/latest/download/launcher-files.zip" }
+$ConfigUrl = if ($DownloadUrl) { $DownloadUrl } else { "https://github.com/KleberFanini/pokeafk-multi-launcher/releases/latest/download/launcher-files.zip" }
 $ConfigContent = @{
     download_url = $ConfigUrl
 } | ConvertTo-Json -Depth 2
@@ -60,9 +55,9 @@ Write-Host "[OK] Configuração de exemplo gerada: $DistDir\iniciador_config.jso
 # 7. Gera o pacote portátil completo (caso queira distribuir sem precisar de internet)
 $PortatilDir = "$DistDir\PokeAFK_Portatil"
 New-Item -ItemType Directory -Path $PortatilDir -Force | Out-Null
-[System.IO.File]::Copy($IniciadorDest, "$PortatilDir\PokeAFK_Iniciador.exe", $true)
-[System.IO.File]::Copy($LauncherExe, "$PortatilDir\pokeafk-multi-launcher.exe", $true)
-[System.IO.File]::Copy($LoaderDll, "$PortatilDir\WebView2Loader.dll", $true)
+cmd /c copy /y "$IniciadorDest" "$PortatilDir\PokeAFK_Iniciador.exe" | Out-Null
+cmd /c copy /y "$LauncherExe" "$PortatilDir\pokeafk-multi-launcher.exe" | Out-Null
+cmd /c copy /y "$LoaderDll" "$PortatilDir\WebView2Loader.dll" | Out-Null
 
 $ReadmeText = @"
 PokeAFK Multi-Launcher - Guia Rápido

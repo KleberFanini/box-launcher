@@ -15,7 +15,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const DEFAULT_DOWNLOAD_URL: &str = "https://github.com/kleber/pokeafk-multi-launcher/releases/latest/download/launcher-files.zip";
+const DEFAULT_DOWNLOAD_URL: &str = "https://github.com/KleberFanini/pokeafk-multi-launcher/releases/latest/download/launcher-files.zip";
 const APP_DIR_NAME: &str = "PokeAFKLauncher";
 const BIN_DIR_NAME: &str = "bin";
 const EXE_NAME: &str = "pokeafk-multi-launcher.exe";
