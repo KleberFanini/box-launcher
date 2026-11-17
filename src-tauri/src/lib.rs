@@ -60,8 +60,46 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
             } catch(e) {}
         });
     };
+
+    // Intercepta window.open para links externos (como votação)
+    const origOpen = window.open;
+    window.open = function(url, target, features) {
+        if (url && typeof url === 'string') {
+            try {
+                const fullUrl = new URL(url, window.location.href).href;
+                window.location.href = '__pokeafk_open_external__:' + fullUrl;
+                return null;
+            } catch(e) {}
+        }
+        return origOpen ? origOpen.apply(this, arguments) : null;
+    };
+
+    // Intercepta cliques em links com target="_blank" ou links externos
+    document.addEventListener('click', function(e) {
+        let el = e.target;
+        while (el && el.tagName !== 'A') {
+            el = el.parentElement;
+        }
+        if (el && el.tagName === 'A' && el.href) {
+            const href = el.href;
+            const target = (el.target || '').toLowerCase();
+            const isBlank = target === '_blank';
+            const isExternal = !href.includes('pokeafk.io') && !href.includes('pokeafk.com') && (href.startsWith('http://') || href.startsWith('https://'));
+            if (isBlank || isExternal) {
+                e.preventDefault();
+                e.stopPropagation();
+                window.location.href = '__pokeafk_open_external__:' + href;
+            }
+        }
+    }, true);
 })();
 "#;
+
+pub fn open_in_external_browser(url: &str) {
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", url])
+        .spawn();
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct LauncherState {
@@ -274,7 +312,24 @@ pub fn create_game_views(app: &AppHandle) -> Result<(), String> {
         let webview_builder = WebviewBuilder::new(&label, game_url)
             .data_directory(profile_dir)
             .additional_browser_args(BROWSER_ARGS)
-            .initialization_script(AUDIO_INIT_SCRIPT);
+            .initialization_script(AUDIO_INIT_SCRIPT)
+            .on_navigation(|url| {
+                let url_str = url.as_str();
+                if let Some(target) = url_str.strip_prefix("__pokeafk_open_external__:") {
+                    open_in_external_browser(target);
+                    return false;
+                }
+
+                if (url_str.starts_with("http://") || url_str.starts_with("https://"))
+                    && !url_str.contains("pokeafk.io")
+                    && !url_str.contains("pokeafk.com")
+                {
+                    open_in_external_browser(url_str);
+                    return false;
+                }
+
+                true
+            });
 
         log_debug(&format!("[PokeAFK] Chamando window.add_child para {}", label));
         let child_wv = window.add_child(
