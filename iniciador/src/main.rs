@@ -88,15 +88,124 @@ fn launch_game(exe_path: &Path) {
     let _ = cmd.spawn();
 }
 
+use windows_sys::core::GUID;
+type HRESULT = i32;
+type BOOL = i32;
+
+#[repr(C)]
+#[allow(non_snake_case)]
+struct IShellLinkWVtbl {
+    QueryInterface: unsafe extern "system" fn(*mut std::ffi::c_void, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT,
+    AddRef: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    Release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    GetPath: *const std::ffi::c_void,
+    GetIDList: *const std::ffi::c_void,
+    SetIDList: *const std::ffi::c_void,
+    GetDescription: *const std::ffi::c_void,
+    SetDescription: *const std::ffi::c_void,
+    GetWorkingDirectory: *const std::ffi::c_void,
+    SetWorkingDirectory: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> HRESULT,
+    GetArguments: *const std::ffi::c_void,
+    SetArguments: *const std::ffi::c_void,
+    GetHotkey: *const std::ffi::c_void,
+    SetHotkey: *const std::ffi::c_void,
+    GetShowCmd: *const std::ffi::c_void,
+    SetShowCmd: *const std::ffi::c_void,
+    GetIconLocation: *const std::ffi::c_void,
+    SetIconLocation: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> HRESULT,
+    SetRelativePath: *const std::ffi::c_void,
+    Resolve: *const std::ffi::c_void,
+    SetPath: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> HRESULT,
+}
+
+#[repr(C)]
+#[allow(non_snake_case)]
+struct IPersistFileVtbl {
+    QueryInterface: unsafe extern "system" fn(*mut std::ffi::c_void, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT,
+    AddRef: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    Release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    GetClassID: *const std::ffi::c_void,
+    IsDirty: *const std::ffi::c_void,
+    Load: *const std::ffi::c_void,
+    Save: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, BOOL) -> HRESULT,
+    SaveCompleted: *const std::ffi::c_void,
+    GetCurFile: *const std::ffi::c_void,
+}
+
+#[repr(C)]
+struct ComObj<T> {
+    vtbl: *const T,
+}
+
 fn create_desktop_shortcut(target: &Path, working_dir: &Path) {
-    let script = format!(
-        r#"$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'), 'PokeAFK Multi-Launcher.lnk')); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.Save()"#,
-        target.display(),
-        working_dir.display()
-    );
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .status();
+    use windows_sys::Win32::System::Com::*;
+
+    const CLSID_SHELL_LINK: GUID = GUID {
+        data1: 0x00021401,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+
+    const IID_ISHELL_LINK_W: GUID = GUID {
+        data1: 0x000214F9,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+
+    const IID_IPERSIST_FILE: GUID = GUID {
+        data1: 0x0000010B,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
+
+        let mut shell_link_raw: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_SHELL_LINK,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_ISHELL_LINK_W,
+            &mut shell_link_raw,
+        );
+
+        if hr >= 0 && !shell_link_raw.is_null() {
+            let link = shell_link_raw as *mut ComObj<IShellLinkWVtbl>;
+            let target_wide = to_wide(&target.to_string_lossy());
+            let work_wide = to_wide(&working_dir.to_string_lossy());
+
+            ((*(*link).vtbl).SetPath)(shell_link_raw, target_wide.as_ptr());
+            ((*(*link).vtbl).SetWorkingDirectory)(shell_link_raw, work_wide.as_ptr());
+            ((*(*link).vtbl).SetIconLocation)(shell_link_raw, target_wide.as_ptr(), 0);
+
+            let mut persist_file_raw: *mut std::ffi::c_void = std::ptr::null_mut();
+            let hr_pf = ((*(*link).vtbl).QueryInterface)(
+                shell_link_raw,
+                &IID_IPERSIST_FILE,
+                &mut persist_file_raw,
+            );
+
+            if hr_pf >= 0 && !persist_file_raw.is_null() {
+                let pfile = persist_file_raw as *mut ComObj<IPersistFileVtbl>;
+                if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+                    let desktop_lnk = PathBuf::from(user_profile)
+                        .join("Desktop")
+                        .join("PokeAFK Multi-Launcher.lnk");
+                    let lnk_wide = to_wide(&desktop_lnk.to_string_lossy());
+                    ((*(*pfile).vtbl).Save)(persist_file_raw, lnk_wide.as_ptr(), 1);
+                }
+                ((*(*pfile).vtbl).Release)(persist_file_raw);
+            }
+
+            ((*(*link).vtbl).Release)(shell_link_raw);
+        }
+
+        CoUninitialize();
+    }
 }
 
 fn get_download_url() -> String {
@@ -245,7 +354,7 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
         send_status("Conectando ao servidor...");
 
         let temp_zip_path = app_dir.join("launcher-files.zip.tmp");
-        let wide_agent = to_wide("PokeAFK-Iniciador/1.0");
+        let wide_agent = to_wide("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
         let wide_url = to_wide(&url);
 
         unsafe {
