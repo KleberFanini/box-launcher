@@ -13,13 +13,101 @@ pub const DEFAULT_URL: &str = "https://pokeafk.io";
 pub const SIDEBAR_WIDTH: f64 = 68.0;
 pub const NUM_ACCOUNTS: usize = 4;
 
+pub const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+
 // Flags de linha de comando exclusivas do Windows (Microsoft Edge WebView2 / Chromium)
 #[cfg(target_os = "windows")]
-pub const BROWSER_ARGS: &str = "--disable-gpu --disable-gpu-compositing --disable-direct-composition --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --js-flags=\"--max-old-space-size=512\"";
+pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --js-flags=\"--max-old-space-size=512\"";
 
-// Script injetado nas webviews do jogo para controlar áudio (Web Audio API e tags HTML5) e interceptar links externos
+// Script injetado nas webviews do jogo para controle de áudio, stealth (disfarce Chrome) e links externos
 pub const AUDIO_INIT_SCRIPT: &str = r#"
 (function() {
+    // === STEALTH / DISGUISE (Bypass de detecção de terceiros e WebView2) ===
+    // 1. Ocultar e neutralizar window.chrome.webview (exclusivo do WebView2)
+    if (window.chrome) {
+        try {
+            delete window.chrome.webview;
+        } catch(e) {}
+        try {
+            Object.defineProperty(window.chrome, 'webview', {
+                get: () => undefined,
+                set: () => {},
+                configurable: false
+            });
+        } catch(e) {}
+    }
+
+    // 2. Ocultar objetos internos do Tauri nas webviews do jogo
+    try {
+        delete window.__TAURI__;
+        delete window.__TAURI_INTERNALS__;
+        delete window.__TAURI_METADATA__;
+    } catch(e) {}
+    try {
+        Object.defineProperty(window, '__TAURI__', {
+            get: () => undefined,
+            set: () => {},
+            configurable: false
+        });
+        Object.defineProperty(window, '__TAURI_INTERNALS__', {
+            get: () => undefined,
+            set: () => {},
+            configurable: false
+        });
+    } catch(e) {}
+
+    // 3. Mascarar navigator.webdriver
+    try {
+        Object.defineProperty(navigator, 'webdriver', {
+            get: () => false,
+            configurable: true
+        });
+    } catch(e) {}
+
+    // 4. Mascarar Client Hints (navigator.userAgentData) para Google Chrome Windows
+    if (navigator.userAgentData) {
+        try {
+            const brands = [
+                { brand: 'Chromium', version: '130' },
+                { brand: 'Google Chrome', version: '130' },
+                { brand: 'Not?A_Brand', version: '99' }
+            ];
+            Object.defineProperty(navigator, 'userAgentData', {
+                get: () => ({
+                    brands: brands,
+                    mobile: false,
+                    platform: 'Windows',
+                    getHighEntropyValues: () => Promise.resolve({
+                        architecture: 'x86',
+                        bitness: '64',
+                        brands: brands,
+                        fullVersionList: [
+                            { brand: 'Chromium', version: '130.0.6723.70' },
+                            { brand: 'Google Chrome', version: '130.0.6723.70' },
+                            { brand: 'Not?A_Brand', version: '99.0.0.0' }
+                        ],
+                        mobile: false,
+                        model: '',
+                        platform: 'Windows',
+                        platformVersion: '15.0.0'
+                    })
+                }),
+                configurable: true
+            });
+        } catch(e) {}
+    }
+
+    // 5. Simular plugins de navegador comum se estiver vazio
+    try {
+        if (!navigator.plugins || navigator.plugins.length === 0) {
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => [1, 2, 3, 4, 5],
+                configurable: true
+            });
+        }
+    } catch(e) {}
+
+    // === CONTROLE DE ÁUDIO ===
     window.__pokeafk_muted = false;
     window.__pokeafk_audio_contexts = [];
 
@@ -66,9 +154,7 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         });
     };
 
-<<<<<<< HEAD
-    // Intercepta window.open para links externos (como votação)
-=======
+    // === INTERCEPTAÇÃO DE LINKS EXTERNOS / POPUPS (ex: Votação) ===
     // Função auxiliar para identificar se uma URL pertence ao jogo ou provedor de autenticação
     function isInternalOrAuth(urlStr) {
         try {
@@ -83,39 +169,10 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
     }
 
     // Intercepta window.open para desviar popups externos ao navegador do sistema via on_navigation
->>>>>>> a13d3959457aafe9c78c7bc47c04e7798ab3792d
     const origOpen = window.open;
     window.open = function(url, target, features) {
         if (url && typeof url === 'string') {
             try {
-<<<<<<< HEAD
-                const fullUrl = new URL(url, window.location.href).href;
-                window.location.href = '__pokeafk_open_external__:' + fullUrl;
-                return null;
-            } catch(e) {}
-        }
-        return origOpen ? origOpen.apply(this, arguments) : null;
-    };
-
-    // Intercepta cliques em links com target="_blank" ou links externos
-    document.addEventListener('click', function(e) {
-        let el = e.target;
-        while (el && el.tagName !== 'A') {
-            el = el.parentElement;
-        }
-        if (el && el.tagName === 'A' && el.href) {
-            const href = el.href;
-            const target = (el.target || '').toLowerCase();
-            const isBlank = target === '_blank';
-            const isExternal = !href.includes('pokeafk.io') && !href.includes('pokeafk.com') && (href.startsWith('http://') || href.startsWith('https://'));
-            if (isBlank || isExternal) {
-                e.preventDefault();
-                e.stopPropagation();
-                window.location.href = '__pokeafk_open_external__:' + href;
-            }
-        }
-    }, true);
-=======
                 const parsed = new URL(url, window.location.href);
                 if (!isInternalOrAuth(parsed.href)) {
                     setTimeout(function() {
@@ -142,10 +199,8 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
                     a.removeAttribute('target');
                     a.target = '_self';
                     // Dispara a navegação direta na janela atual após 40ms.
-                    // Isso permite que os event listeners do jogo (como registrar o voto e iniciar a contagem do modal)
-                    // processem normalmente, enquanto a mudança de window.location.href aciona deterministamente
-                    // o evento NavigationStarting (on_navigation no Rust).
-                    // No Rust, on_navigation cancela a navegação interna e abre a URL no navegador padrão.
+                    // Isso permite que os event listeners do jogo processem normalmente,
+                    // enquanto a mudança de window.location.href aciona o evento on_navigation no Rust.
                     setTimeout(function() {
                         window.location.href = parsed.href;
                     }, 40);
@@ -153,7 +208,6 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
             } catch(err) {}
         }, true);
     });
->>>>>>> a13d3959457aafe9c78c7bc47c04e7798ab3792d
 })();
 "#;
 
@@ -535,37 +589,14 @@ pub fn create_game_views(app: &AppHandle) -> Result<(), String> {
 
         let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
 
-<<<<<<< HEAD
-        let webview_builder = WebviewBuilder::new(&label, game_url)
-            .data_directory(profile_dir)
-            .additional_browser_args(BROWSER_ARGS)
-            .initialization_script(AUDIO_INIT_SCRIPT)
-            .on_navigation(|url| {
-                let url_str = url.as_str();
-                if let Some(target) = url_str.strip_prefix("__pokeafk_open_external__:") {
-                    open_in_external_browser(target);
-                    return false;
-                }
-
-                if (url_str.starts_with("http://") || url_str.starts_with("https://"))
-                    && !url_str.contains("pokeafk.io")
-                    && !url_str.contains("pokeafk.com")
-                {
-                    open_in_external_browser(url_str);
-                    return false;
-                }
-
-                true
-            });
-=======
         let label_win = label.clone();
         let label_nav = label.clone();
         let app_handle_new_win = app.clone();
         let app_handle_nav = app.clone();
 
         let mut webview_builder = WebviewBuilder::new(&label, game_url)
+            .user_agent(CHROME_USER_AGENT)
             .initialization_script(AUDIO_INIT_SCRIPT);
->>>>>>> a13d3959457aafe9c78c7bc47c04e7798ab3792d
 
         // Isolamento de sessão no Windows (diretório isolado para WebView2)
         #[cfg(target_os = "windows")]
@@ -675,30 +706,10 @@ fn get_launcher_state(app: AppHandle) -> LauncherState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = std::fs::write("D:\\BuildTools\\run_exec.log", "run() called\r\n");
+    std::panic::set_hook(Box::new(|info| {
+        log_debug(&format!("[PANIC] {:?}", info));
+    }));
     log_debug("[lib.rs] run() chamado!");
-
-    #[cfg(target_os = "windows")]
-    {
-        if std::env::var_os("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").is_none() {
-            let edge_dir = std::path::Path::new("C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application");
-            if let Ok(entries) = std::fs::read_dir(edge_dir) {
-                let mut best_path: Option<std::path::PathBuf> = None;
-                for entry in entries.flatten() {
-                    if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                        let p = entry.path();
-                        if p.join("msedgewebview2.exe").exists() {
-                            best_path = Some(p);
-                        }
-                    }
-                }
-                if let Some(p) = best_path {
-                    std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &p);
-                    log_debug(&format!("[PokeBox] Auto-detectado WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: {:?}", p));
-                }
-            }
-        }
-    }
 
     log_debug("[lib.rs] Configurando shortcuts_plugin com CmdOrControl...");
     let shortcuts_plugin = tauri_plugin_global_shortcut::Builder::new()
@@ -761,7 +772,8 @@ pub fn run() {
             let mut webview_win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("PokeBox 4")
                 .inner_size(1280.0, 800.0)
-                .min_inner_size(960.0, 600.0);
+                .min_inner_size(960.0, 600.0)
+                .user_agent(CHROME_USER_AGENT);
 
             #[cfg(target_os = "windows")]
             {
@@ -784,13 +796,8 @@ pub fn run() {
                 webview_win_builder = webview_win_builder.data_directory(ui_profile);
             }
 
+            log_debug("[PokeBox] Chamando webview_win_builder.build()...");
             let webview_win = webview_win_builder
-                .on_new_window(move |url, _features| {
-                    let url_str = url.as_str().to_string();
-                    log_debug(&format!("[PokeBox UI] on_new_window interceptado: {}", url_str));
-                    open_external_url(&app_handle_main_win, &url_str);
-                    NewWindowResponse::Deny
-                })
                 .build()
                 .map_err(|e| {
                     let err = format!("Falha ao criar janela principal: {:?}", e);
