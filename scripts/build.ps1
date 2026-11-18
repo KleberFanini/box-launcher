@@ -28,12 +28,14 @@ Write-Host "Executando package-release.ps1..." -ForegroundColor Cyan
 & "$RootDir\scripts\package-release.ps1"
 
 # Copia também diretamente os binários finais para o diretório local do usuário caso ele use o Iniciador localmente
-$LocalBin = "$env:LOCALAPPDATA\PokeAFKLauncher\bin"
-if (Test-Path $LocalBin) {
-    Write-Host "Sincronizando binários locais em $LocalBin..." -ForegroundColor Cyan
-    Copy-Item "$RootDir\src-tauri\target\release\pokeafk-multi-launcher.exe" "$LocalBin\pokeafk-multi-launcher.exe" -Force
-    Copy-Item "$RootDir\src-tauri\target\release\WebView2Loader.dll" "$LocalBin\WebView2Loader.dll" -Force
-}
+try {
+    $LocalBin = "$env:LOCALAPPDATA\PokeAFKLauncher\bin"
+    if (Test-Path $LocalBin -ErrorAction SilentlyContinue) {
+        Write-Host "Sincronizando binários locais em $LocalBin..." -ForegroundColor Cyan
+        Copy-Item "$RootDir\src-tauri\target\release\pokeafk-multi-launcher.exe" "$LocalBin\pokeafk-multi-launcher.exe" -Force -ErrorAction SilentlyContinue
+        Copy-Item "$RootDir\src-tauri\target\release\WebView2Loader.dll" "$LocalBin\WebView2Loader.dll" -Force -ErrorAction SilentlyContinue
+    }
+} catch {}
 
 # Garante que dist contenha também o executável direto pokeafk-multi-launcher.exe e WebView2Loader.dll
 $DistDir = "$RootDir\dist"

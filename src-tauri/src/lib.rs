@@ -72,8 +72,8 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
             const parsed = new URL(urlStr, window.location.href);
             const host = parsed.hostname.toLowerCase();
             return host === "pokeafk.io" || host.endsWith(".pokeafk.io") ||
-                host.includes("google") || host.includes("discord") || host.includes("cloudflare") ||
-                host.includes("apple");
+                host.includes("google") || host.includes("youtube") || host.includes("discord") || host.includes("cloudflare") ||
+                host.includes("apple") || host.includes("hcaptcha") || host.includes("recaptcha") || host.includes("gstatic");
         } catch(e) {
             return false;
         }
@@ -276,27 +276,43 @@ fn is_allowed_game_navigation(url: &Url) -> bool {
         }
     }
 
-    // 2. Provedores de Autenticação / OAuth (Google, Discord, Apple) e serviços essenciais (Cloudflare Turnstile)
-    let allowed_auth_domains = [
-        "accounts.google.com",
-        "google.com",
-        "googleapis.com",
-        "googleusercontent.com",
-        "gstatic.com",
-        "discord.com",
-        "discordapp.com",
-        "appleid.apple.com",
-        "apple.com",
-        "challenges.cloudflare.com",
-        "cloudflare.com",
-        "hcaptcha.com",
-        "recaptcha.net",
-    ];
+    // 2. Provedores de Autenticação / OAuth (Google, Discord, Apple) e serviços essenciais (Cloudflare, Captchas)
+    // Discord: mantém autorização OAuth no jogo, mas convites externos (/invite/ ou discord.gg) abrem no navegador do SO
+    if host == "discord.gg" || host.ends_with(".discord.gg") || (host.contains("discord.") && url.path().contains("/invite/")) {
+        return false;
+    }
+    if host == "discord.com" || host.ends_with(".discord.com")
+        || host == "discordapp.com" || host.ends_with(".discordapp.com")
+    {
+        return true;
+    }
 
-    for domain in &allowed_auth_domains {
-        if host == *domain || host.ends_with(&format!(".{}", domain)) {
-            return true;
-        }
+    // Google e YouTube (accounts.youtube.com é usado no handshake SetSID da sessão Google OAuth)
+    if host == "google.com" || host.ends_with(".google.com")
+        || host == "youtube.com" || host.ends_with(".youtube.com")
+        || host == "googleapis.com" || host.ends_with(".googleapis.com")
+        || host == "googleusercontent.com" || host.ends_with(".googleusercontent.com")
+        || host == "gstatic.com" || host.ends_with(".gstatic.com")
+        || host == "doubleclick.net" || host.ends_with(".doubleclick.net")
+        || host.contains(".google.")
+        || host.starts_with("accounts.google.")
+    {
+        return true;
+    }
+
+    // Apple ID
+    if host == "apple.com" || host.ends_with(".apple.com")
+        || host == "icloud.com" || host.ends_with(".icloud.com")
+    {
+        return true;
+    }
+
+    // Cloudflare / Bot Protection / Captchas
+    if host == "cloudflare.com" || host.ends_with(".cloudflare.com")
+        || host == "hcaptcha.com" || host.ends_with(".hcaptcha.com")
+        || host == "recaptcha.net" || host.ends_with(".recaptcha.net")
+    {
+        return true;
     }
 
     false
