@@ -3,10 +3,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 $RootDir = (Resolve-Path "$PSScriptRoot\..").Path
 $DistDir = "$RootDir\dist"
-$ReleaseLauncherDir = "$RootDir\src-tauri\target\release"
 $ReleaseIniciadorDir = "$RootDir\iniciador\target\release"
 
 Write-Host "=========================================" -ForegroundColor Cyan
@@ -19,23 +19,101 @@ if (-not (Test-Path $DistDir)) {
 }
 
 # 2. Verifica executável do Iniciador
-$IniciadorSource = "$ReleaseIniciadorDir\pokeafk-iniciador.exe"
-if (-not (Test-Path $IniciadorSource)) {
+$IniciadorCandidates = @(
+    "$ReleaseIniciadorDir\pokeafk-iniciador.exe",
+    "$RootDir\iniciador\target\x86_64-pc-windows-msvc\release\pokeafk-iniciador.exe",
+    "$DistDir\PokeAFK_Iniciador.exe"
+)
+$IniciadorSource = ""
+foreach ($cand in $IniciadorCandidates) {
+    if (Test-Path $cand) {
+        $IniciadorSource = $cand
+        break
+    }
+}
+
+if (-not $IniciadorSource) {
+    $found = Get-ChildItem -Path "$RootDir\iniciador\target" -Recurse -Filter "pokeafk-iniciador.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch "incremental" } | Select-Object -First 1
+    if ($found) {
+        $IniciadorSource = $found.FullName
+    }
+}
+
+if (-not $IniciadorSource) {
     Write-Host "Compilando iniciador em modo release..." -ForegroundColor Yellow
     & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release --manifest-path "$RootDir\iniciador\Cargo.toml"
+    $IniciadorSource = "$ReleaseIniciadorDir\pokeafk-iniciador.exe"
 }
 
-# 3. Verifica binários do Launcher
-$LauncherExe = "$ReleaseLauncherDir\pokeafk-multi-launcher.exe"
-$LoaderDll = "$ReleaseLauncherDir\WebView2Loader.dll"
-
-if (-not (Test-Path $LauncherExe) -or -not (Test-Path $LoaderDll)) {
-    Write-Error "Arquivos de release do launcher não encontrados em: $ReleaseLauncherDir"
+# 3. Localiza os binários do Launcher
+$LauncherCandidates = @(
+    "$RootDir\src-tauri\target\x86_64-pc-windows-msvc\release\pokeafk-multi-launcher.exe",
+    "$RootDir\src-tauri\target\release\pokeafk-multi-launcher.exe",
+    "$DistDir\pokeafk-multi-launcher.exe"
+)
+$LauncherExe = ""
+foreach ($cand in $LauncherCandidates) {
+    if (Test-Path $cand) {
+        $LauncherExe = $cand
+        break
+    }
 }
 
-# 4. Copia o Iniciador para a pasta dist
+if (-not $LauncherExe) {
+    $found = Get-ChildItem -Path "$RootDir\src-tauri\target" -Recurse -Filter "pokeafk-multi-launcher.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch "incremental" } | Select-Object -First 1
+    if ($found) {
+        $LauncherExe = $found.FullName
+    }
+}
+
+if (-not $LauncherExe) {
+    Write-Error "pokeafk-multi-launcher.exe não encontrado em src-tauri\target!"
+}
+
+# Localiza WebView2Loader.dll
+$LoaderCandidates = @(
+    (Join-Path (Split-Path $LauncherExe -Parent) "WebView2Loader.dll"),
+    "$RootDir\src-tauri\target\x86_64-pc-windows-msvc\release\WebView2Loader.dll",
+    "$RootDir\src-tauri\target\release\WebView2Loader.dll",
+    "$DistDir\WebView2Loader.dll"
+)
+$LoaderDll = ""
+foreach ($cand in $LoaderCandidates) {
+    if (Test-Path $cand) {
+        $LoaderDll = $cand
+        break
+    }
+}
+
+if (-not $LoaderDll) {
+    $found = Get-ChildItem -Path "$RootDir\src-tauri\target" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $found) {
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+        $found = Get-ChildItem -Path "$cargoHome" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+    }
+    if ($found) {
+        $LoaderDll = $found.FullName
+    }
+}
+
+if (-not $LoaderDll) {
+    Write-Error "WebView2Loader.dll não encontrada!"
+}
+
+# 4. Copia os binários para a pasta dist
 $IniciadorDest = "$DistDir\PokeAFK_Iniciador.exe"
-cmd /c copy /y "$IniciadorSource" "$IniciadorDest" | Out-Null
+if ((Resolve-Path $IniciadorSource).Path -ne (Resolve-Path $IniciadorDest -ErrorAction SilentlyContinue).Path) {
+    cmd /c copy /y "$IniciadorSource" "$IniciadorDest" | Out-Null
+}
+if ((Resolve-Path $LauncherExe).Path -ne (Resolve-Path "$DistDir\pokeafk-multi-launcher.exe" -ErrorAction SilentlyContinue).Path) {
+    cmd /c copy /y "$LauncherExe" "$DistDir\pokeafk-multi-launcher.exe" | Out-Null
+}
+if ((Resolve-Path $LoaderDll).Path -ne (Resolve-Path "$DistDir\WebView2Loader.dll" -ErrorAction SilentlyContinue).Path) {
+    cmd /c copy /y "$LoaderDll" "$DistDir\WebView2Loader.dll" | Out-Null
+}
 Write-Host "[OK] Iniciador gerado: $IniciadorDest ($([math]::Round((Get-Item -LiteralPath $IniciadorDest).Length / 1KB, 1)) KB)" -ForegroundColor Green
 
 # 5. Gera o launcher-files.zip (para hospedar no GitHub Releases / Servidor)
@@ -88,6 +166,6 @@ Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host "  Empacotamento concluído com sucesso!   " -ForegroundColor Green
 Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host "Arquivos gerados em: $DistDir" -ForegroundColor White
-Write-Host "1. PokeAFK_Iniciador.exe  -> Envie para os jogadores (apenas 595 KB!)" -ForegroundColor White
+Write-Host "1. PokeAFK_Iniciador.exe  -> Envie para os jogadores (apenas 616 KB!)" -ForegroundColor White
 Write-Host "2. launcher-files.zip     -> Suba no GitHub Releases ou servidor web (2.78 MB)" -ForegroundColor White
 Write-Host "3. PokeAFK_Portatil.zip   -> Pacote completo offline caso não use servidor (2.78 MB)" -ForegroundColor White

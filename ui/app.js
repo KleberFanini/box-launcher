@@ -2,6 +2,15 @@
 (function() {
   'use strict';
 
+  // Platform Detection (macOS vs Windows/Linux)
+  const isMac = (typeof navigator !== 'undefined') &&
+    (navigator.platform?.toUpperCase().includes('MAC') ||
+     navigator.userAgent?.toUpperCase().includes('MAC'));
+
+  if (isMac) {
+    document.body.classList.add('is-mac');
+  }
+
   // DOM Elements
   const accountButtons = document.querySelectorAll('.account-btn');
   const btnGrid = document.getElementById('btn-grid');
@@ -9,6 +18,13 @@
   const btnMute = document.getElementById('btn-mute');
   const iconVolumeHigh = btnMute.querySelector('.icon-volume-high');
   const iconVolumeX = btnMute.querySelector('.icon-volume-x');
+
+  // Adapt tooltips for macOS (Cmd+ vs Ctrl+)
+  if (isMac) {
+    document.querySelectorAll('[title]').forEach(el => {
+      el.title = el.title.replace(/Ctrl\+/g, 'Cmd+');
+    });
+  }
 
   // Local State
   let state = {
@@ -102,7 +118,9 @@
 
   // Keyboard Shortcuts (when UI has focus)
   window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.altKey && !e.shiftKey) {
+    // On macOS use Cmd (metaKey), on Windows/Linux use Ctrl (ctrlKey)
+    const isMod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+    if (isMod && !e.altKey && !e.shiftKey) {
       const key = e.key.toLowerCase();
       if (['1', '2', '3', '4'].includes(key)) {
         e.preventDefault();

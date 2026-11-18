@@ -1,6 +1,6 @@
 {
   "name": "pokeafk-multi-launcher",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Ultra-lightweight multi-account launcher for PokeAFK on Windows using Tauri v2 and native WebView2",
   "private": true,
   "scripts": {
