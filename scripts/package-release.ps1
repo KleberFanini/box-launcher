@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 $RootDir = (Resolve-Path "$PSScriptRoot\..").Path
 $DistDir = "$RootDir\dist"
