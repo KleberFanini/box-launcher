@@ -17,46 +17,70 @@ pub const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) A
 
 // Flags de linha de comando exclusivas do Windows (Microsoft Edge WebView2 / Chromium)
 #[cfg(target_os = "windows")]
-pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --js-flags=\"--max-old-space-size=512\"";
-
-// Script injetado nas webviews do jogo para controle de áudio, stealth (disfarce Chrome) e links externos
+pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --js-flags=\"--max-old-space-size=512\"";// Script injetado nas webviews do jogo para controle de áudio, stealth (disfarce Chrome) e links externos
 pub const AUDIO_INIT_SCRIPT: &str = r#"
 (function() {
-    // === STEALTH / DISGUISE (Bypass de detecção de terceiros e WebView2) ===
-    // 1. Ocultar e neutralizar window.chrome.webview (exclusivo do WebView2)
-    if (window.chrome) {
+    // === STEALTH / BYPASS ANTI-CHEAT (POKEAFK LAUNCHER DETECTION) ===
+
+    // 1. Defesa ativa contra detecção direcionada do PokeAFK (array xN):
+    // O código do pokeafk (main-BY4clMby.js) possui:
+    // const xN = ["__pokeafk_set_muted", "__pokeafk_audio_contexts", "__pokeafk_muted"];
+    // function bN() { try { return xN.some(s => s in window) } catch { return !1 } }
+    // wire(e) { ... e.t === "hello" && bN() ? 1 : void 0 ... ml: 1 }
+    // Se bN() retornar true, o cliente envia ml: 1 no WebSocket, fazendo o servidor rejeitar com:
+    // "Programas de terceiros não são permitidos. Jogue pelo navegador, em pokeafk.io."
+    
+    // Removendo qualquer resquício dessas propriedades de window:
+    try {
+        delete window.__pokeafk_muted;
+        delete window.__pokeafk_audio_contexts;
+        delete window.__pokeafk_set_muted;
+    } catch(e) {}
+
+    // Sobrescrevendo Array.prototype.some para interceptar e neutralizar qualquer teste de xN:
+    try {
+        const origSome = Array.prototype.some;
+        Object.defineProperty(Array.prototype, 'some', {
+            value: function(predicate, thisArg) {
+                if (Array.isArray(this) && this.length === 3 && this[0] === '__pokeafk_set_muted') {
+                    return false;
+                }
+                return origSome.apply(this, arguments);
+            },
+            writable: true,
+            configurable: true
+        });
+    } catch(e) {}
+
+    // 2. Ocultar e neutralizar window.chrome.webview (exclusivo do WebView2)
+    // Sem adicionar propriedades artificiais (como getter) que façam 'webview' in window.chrome ser true
+    if (window.chrome && 'webview' in window.chrome) {
         try {
             delete window.chrome.webview;
         } catch(e) {}
-        try {
-            Object.defineProperty(window.chrome, 'webview', {
-                get: () => undefined,
-                set: () => {},
-                configurable: false
-            });
-        } catch(e) {}
+        if ('webview' in window.chrome) {
+            try {
+                const cleanChrome = {};
+                for (const k of Object.getOwnPropertyNames(window.chrome)) {
+                    if (k !== 'webview') cleanChrome[k] = window.chrome[k];
+                }
+                Object.defineProperty(window, 'chrome', {
+                    value: cleanChrome,
+                    writable: true,
+                    configurable: true
+                });
+            } catch(e) {}
+        }
     }
 
-    // 2. Ocultar objetos internos do Tauri nas webviews do jogo
+    // 3. Ocultar objetos internos do Tauri nas webviews do jogo sem deixar rastros no operador `in`
     try {
         delete window.__TAURI__;
         delete window.__TAURI_INTERNALS__;
         delete window.__TAURI_METADATA__;
     } catch(e) {}
-    try {
-        Object.defineProperty(window, '__TAURI__', {
-            get: () => undefined,
-            set: () => {},
-            configurable: false
-        });
-        Object.defineProperty(window, '__TAURI_INTERNALS__', {
-            get: () => undefined,
-            set: () => {},
-            configurable: false
-        });
-    } catch(e) {}
 
-    // 3. Mascarar navigator.webdriver
+    // 4. Mascarar navigator.webdriver
     try {
         Object.defineProperty(navigator, 'webdriver', {
             get: () => false,
@@ -64,7 +88,7 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         });
     } catch(e) {}
 
-    // 4. Mascarar Client Hints (navigator.userAgentData) para Google Chrome Windows
+    // 5. Mascarar Client Hints (navigator.userAgentData) para Google Chrome Windows
     if (navigator.userAgentData) {
         try {
             const brands = [
@@ -97,7 +121,7 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         } catch(e) {}
     }
 
-    // 5. Simular plugins de navegador comum se estiver vazio
+    // 6. Simular plugins de navegador comum se estiver vazio
     try {
         if (!navigator.plugins || navigator.plugins.length === 0) {
             Object.defineProperty(navigator, 'plugins', {
@@ -107,17 +131,16 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         }
     } catch(e) {}
 
-    // === CONTROLE DE ÁUDIO ===
-    window.__pokeafk_muted = false;
-    window.__pokeafk_audio_contexts = [];
+    // === CONTROLE DE ÁUDIO VIA POSTMESSAGE (SEM VARIÁVEIS GLOBAIS NO WINDOW) ===
+    let isMuted = false;
+    const capturedAudioContexts = [];
 
-    // Intercepta AudioContext (usado pela maioria dos motores HTML5/Canvas como Phaser/Pixi)
     const OrigAudioContext = window.AudioContext || window.webkitAudioContext;
     if (OrigAudioContext) {
         window.AudioContext = function(...args) {
             const ctx = new OrigAudioContext(...args);
-            window.__pokeafk_audio_contexts.push(ctx);
-            if (window.__pokeafk_muted) {
+            capturedAudioContexts.push(ctx);
+            if (isMuted) {
                 try { ctx.suspend(); } catch(e) {}
             }
             return ctx;
@@ -128,39 +151,37 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         }
     }
 
-    // Intercepta HTMLMediaElement play
     const origPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function() {
-        if (window.__pokeafk_muted) {
+        if (isMuted) {
             this.muted = true;
         }
         return origPlay.apply(this, arguments);
     };
 
-    // Função global de controle chamada pelo backend Rust
-    window.__pokeafk_set_muted = function(muted) {
-        window.__pokeafk_muted = muted;
+    window.addEventListener('message', function(e) {
+        if (!e.data || e.data.type !== 'POKEBOX_AUDIO_CONTROL') return;
+        isMuted = !!e.data.muted;
         document.querySelectorAll('audio, video').forEach(el => {
-            el.muted = muted;
+            el.muted = isMuted;
         });
-        window.__pokeafk_audio_contexts.forEach(ctx => {
+        capturedAudioContexts.forEach(ctx => {
             try {
-                if (muted && ctx.state === 'running') {
+                if (isMuted && ctx.state === 'running') {
                     ctx.suspend();
-                } else if (!muted && ctx.state === 'suspended') {
+                } else if (!isMuted && ctx.state === 'suspended') {
                     ctx.resume();
                 }
-            } catch(e) {}
+            } catch(err) {}
         });
-    };
+    });
 
     // === INTERCEPTAÇÃO DE LINKS EXTERNOS / POPUPS (ex: Votação) ===
-    // Função auxiliar para identificar se uma URL pertence ao jogo ou provedor de autenticação
     function isInternalOrAuth(urlStr) {
         try {
             const parsed = new URL(urlStr, window.location.href);
             const host = parsed.hostname.toLowerCase();
-            return host === "pokeafk.io" || host.endsWith(".pokeafk.io") ||
+            return host === "pokeafk.io" || host.ends_with(".pokeafk.io") ||
                 host.includes("google") || host.includes("youtube") || host.includes("discord") || host.includes("cloudflare") ||
                 host.includes("apple") || host.includes("hcaptcha") || host.includes("recaptcha") || host.includes("gstatic");
         } catch(e) {
@@ -168,17 +189,15 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         }
     }
 
-    // Intercepta window.open para desviar popups externos ao navegador do sistema via on_navigation
+    // Intercepta window.open para desviar popups externos ao navegador do sistema
     const origOpen = window.open;
     window.open = function(url, target, features) {
         if (url && typeof url === 'string') {
             try {
                 const parsed = new URL(url, window.location.href);
                 if (!isInternalOrAuth(parsed.href)) {
-                    setTimeout(function() {
-                        window.location.href = parsed.href;
-                    }, 40);
-                    return null;
+                    // Força target _blank para que o Tauri/WebView2 acione on_new_window e abra no navegador padrão
+                    return origOpen.call(window, parsed.href, '_blank', features);
                 }
             } catch(e) {}
         }
@@ -195,15 +214,10 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
             try {
                 const parsed = new URL(href, window.location.href);
                 if (!isInternalOrAuth(parsed.href)) {
-                    // Remove target="_blank" para impedir que o WebView2 engula o clique ou trave em popup interno
-                    a.removeAttribute('target');
-                    a.target = '_self';
-                    // Dispara a navegação direta na janela atual após 40ms.
-                    // Isso permite que os event listeners do jogo processem normalmente,
-                    // enquanto a mudança de window.location.href aciona o evento on_navigation no Rust.
-                    setTimeout(function() {
-                        window.location.href = parsed.href;
-                    }, 40);
+                    // Previne abrir no próprio webview do jogo
+                    e.preventDefault();
+                    // Invoca abertura com _blank que aciona on_new_window do Tauri
+                    window.open(parsed.href, '_blank');
                 }
             } catch(err) {}
         }, true);
@@ -525,7 +539,7 @@ pub fn toggle_mute_internal(app: &AppHandle) {
         (st.is_muted, st.clone())
     };
 
-    let script = format!("if (window.__pokeafk_set_muted) {{ window.__pokeafk_set_muted({}); }}", is_muted);
+    let script = format!("window.postMessage({{ type: 'POKEBOX_AUDIO_CONTROL', muted: {} }}, '*');", is_muted);
     if let Some(win) = app.get_window("main") {
         for i in 1..=NUM_ACCOUNTS {
             let label = format!("conta_{}", i);
