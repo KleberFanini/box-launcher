@@ -61,18 +61,36 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.tag || 'v1.0.0') }}
-          releaseName: 'PokeBox 4 v__VERSION__'
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.tag || 'v1.0.1') }}
+          releaseName: 'PokeBox 4 ${{ startsWith(github.ref, ''refs/tags/'') && github.ref_name || (inputs.tag || ''v1.0.1'') }}'
           releaseBody: |
             ## PokeBox 4 (PokeAFK Multi-Launcher)
             Launcher ultra-leve multi-contas otimizado para Windows e macOS com baixo consumo de memória RAM.
 
-            ### Novidades e Recursos:
+            ---
+
+            ### 📥 Guia de Download (Qual arquivo baixar?)
+
+            #### 🍏 Usuários de Mac (macOS):
+            - **`PokeBox.4_..._universal.dmg` (Recomendado)**: Instalador padrão para Mac. Compatível nativamente tanto com Mac Apple Silicon (chips M1, M2, M3, M4) quanto Mac com Intel. Basta abrir o `.dmg` e arrastar para a pasta *Aplicativos*.
+            - **`PokeBox.4_universal.app.tar.gz`**: Pacote comprimido direto do aplicativo `.app`.
+
+            #### 🪟 Usuários de Windows:
+            - **`PokeAFK_Iniciador.exe` (Recomendado - Portátil Leve)**: Apenas ~600 KB! Não precisa de instalação. Baixa os componentes automaticamente e inicia o jogo direto.
+            - **`PokeAFK_Portatil.zip`**: Versão portátil completa. Basta extrair e abrir (ótimo para pendrive ou uso offline dos componentes).
+            - **`PokeBox.4_..._x64-setup.exe`**: Instalador clássico padrão do Windows (com atalho na Área de Trabalho e no Menu Iniciar).
+            - **`PokeBox.4_..._x64_en-US.msi`**: Instalador corporativo `.msi` para Windows.
+            - **`pokeafk-multi-launcher.exe` / `launcher-files.zip`**: Binários do núcleo do launcher.
+
+            ---
+
+            ### 🚀 Novidades e Recursos:
             - **Multiplataforma Nativo:** Suporte total para **Windows (WebView2)** e **macOS (WKWebView)**.
             - **Binário Universal para Mac:** Executável DMG compatível nativamente com Apple Silicon (M1/M2/M3/M4) e processadores Intel.
             - **Isolamento de Sessão Completo:** 4 contas simultâneas e independentes (`data_directory` no Windows e `WKWebsiteDataStore` no macOS).
             - **Farm Anti-Throttling em Segundo Plano:** Contas inativas permanecem ativas na memória sem perda de FPS ou congelamento de timers JS.
             - **Abertura Inteligente de Popups/Links:** Links externos (TopIdle, votos, documentação) abrem automaticamente no navegador padrão do sistema operacional.
+            - **Ícones Oficiais Embutidos:** Alta resolução aplicada nativamente em todos os executáveis e instaladores.
             - **Atalhos de Teclado:**
               - `Cmd+1` a `Cmd+4` (macOS) / `Ctrl+1` a `Ctrl+4` (Windows): Troca de conta
               - `Cmd+G` (macOS) / `Ctrl+G` (Windows): Modo Grid 2x2
@@ -85,7 +103,6 @@ jobs:
         if: matrix.platform == 'windows-latest'
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1
-          Copy-Item src-tauri/target/release/pokeafk-multi-launcher.exe dist/pokeafk-multi-launcher.exe -Force
 
       - name: Publicar Binários do Windows na Release
         if: matrix.platform == 'windows-latest'
@@ -93,7 +110,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.tag || 'v1.0.0') }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.tag || 'v1.0.1') }}
           files: |
             dist/PokeAFK_Iniciador.exe
             dist/launcher-files.zip
