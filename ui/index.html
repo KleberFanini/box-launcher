@@ -7,10 +7,122 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <aside class="sidebar">
-    <!-- macOS Drag Handle (quando title_bar_style overlay está ativo) -->
-    <div class="mac-drag-handle" data-tauri-drag-region></div>
+  <!-- Custom Titlebar (Estilo IdleDeck - 34px) -->
+  <header class="titlebar" id="titlebar">
+    <!-- Lado Esquerdo: Ícone + Título da Instância Ativa + Abas Rápidas -->
+    <div class="titlebar-left">
+      <div class="tb-identity" data-tauri-drag-region>
+        <div class="tb-app-icon">
+          <div class="tb-ball-top"></div>
+          <div class="tb-ball-center"></div>
+          <div class="tb-ball-bottom"></div>
+          <span class="tb-online-dot"></span>
+        </div>
+        <span class="tb-title" id="tb-title" data-tauri-drag-region>Conta 1</span>
+      </div>
 
+      <div class="tb-sep"></div>
+
+      <div class="tb-tabs" id="tb-tabs">
+        <button class="tb-tab active" data-account="1" title="Conta 1 (Ctrl+1)">C1</button>
+        <button class="tb-tab" data-account="2" title="Conta 2 (Ctrl+2)">C2</button>
+        <button class="tb-tab" data-account="3" title="Conta 3 (Ctrl+3)">C3</button>
+        <button class="tb-tab" data-account="4" title="Conta 4 (Ctrl+4)">C4</button>
+        <button class="tb-tab tb-tab-add" id="btn-new-instance" title="Abrir nova janela/instância isolada (Conta 5+)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Área Arrastável Central -->
+    <div class="titlebar-drag" id="titlebar-drag" data-tauri-drag-region></div>
+
+    <!-- Lado Direito: Controle de Zoom da Grade + Botão de Voto TopIdle + Lives + Utilidades + Controles de Janela -->
+    <div class="titlebar-right">
+      <!-- Ajuste Fino de Zoom Desktop no Modo Grade 2x2 (visível apenas no Grid) -->
+      <div class="tb-zoom-ctrl" id="grid-zoom-ctrl" style="display: none;" title="Zoom do Modo Grade 2x2 (mantém layout Desktop nos 4 quadrantes)">
+        <button class="tb-zoom-btn" id="btn-zoom-out" title="Diminuir zoom da grade (-5%)">−</button>
+        <button class="tb-zoom-val" id="btn-zoom-reset" title="Clique para voltar ao Zoom Automático Desktop">Auto 65%</button>
+        <button class="tb-zoom-btn" id="btn-zoom-in" title="Aumentar zoom da grade (+5%)">+</button>
+      </div>
+
+      <!-- Botão Interativo de Voto TopIdle -->
+      <button class="tb-vote-btn ready" id="btn-vote" title="Votar no TopIdle pela conta ativa · Clique direito para resetar timer">
+        <span class="tb-vote-coin">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M14.5 9.5a3 3 0 1 0 0 5"></path>
+          </svg>
+        </span>
+        <span class="tb-vote-text" id="tb-vote-text">Votar agora</span>
+      </button>
+
+      <div class="tb-sep"></div>
+
+      <!-- Contador de Lives Multi-Twitch -->
+      <button class="tb-lives-btn" id="btn-title-lives" title="Abrir/alternar aba Multi-Twitch (Ctrl+T)">
+        <span class="tb-lives-label">Lives</span>
+        <span class="tb-lives-count" id="tb-lives-count">0</span>
+      </button>
+
+      <div class="tb-sep"></div>
+
+      <!-- Utilidades Rápidas -->
+      <div class="tb-utils">
+        <button class="tb-icon-btn" id="btn-popout" title="Abrir conta ativa em janela separada">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+        </button>
+
+        <button class="tb-icon-btn" id="btn-pin" title="Fixar janela no topo (Always on Top)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 17v5"></path>
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
+          </svg>
+        </button>
+
+        <button class="tb-icon-btn" id="btn-title-reload" title="Recarregar aba ativa (Ctrl+R)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Controles Nativos Customizados da Janela -->
+      <div class="tb-win-controls">
+        <button class="tb-win-btn" id="btn-win-min" title="Minimizar">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
+            <line x1="2" y1="6" x2="10" y2="6"></line>
+          </svg>
+        </button>
+
+        <button class="tb-win-btn" id="btn-win-max" title="Maximizar / Restaurar">
+          <svg class="icon-max" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2">
+            <rect x="2" y="2" width="8" height="8" rx="1"></rect>
+          </svg>
+          <svg class="icon-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" style="display: none;">
+            <rect x="2" y="3.5" width="6.5" height="6.5" rx="0.8"></rect>
+            <path d="M4 3.5V2.2A0.7 0.7 0 0 1 4.7 1.5h5.1a0.7 0.7 0 0 1 0.7 0.7v5.1a0.7 0.7 0 0 1-0.7 0.7H8.5"></path>
+          </svg>
+        </button>
+
+        <button class="tb-win-btn tb-win-close" id="btn-win-close" title="Fechar">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+            <line x1="2.5" y1="2.5" x2="9.5" y2="9.5"></line>
+            <line x1="9.5" y1="2.5" x2="2.5" y2="9.5"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <aside class="sidebar">
     <!-- Botão Minimizar/Expandir Barra -->
     <button class="collapse-btn" id="btn-collapse" title="Minimizar/Expandir Barra (Ctrl+B)">
       <svg class="collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -88,12 +200,10 @@
 
       <!-- Mute All -->
       <button class="tool-btn" id="btn-mute" title="Mutar/Desmutar Áudio">
-        <!-- Ícone Volume Normal -->
         <svg class="icon icon-volume-high" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
           <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
         </svg>
-        <!-- Ícone Mudo (oculto por padrão) -->
         <svg class="icon icon-volume-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
           <line x1="23" y1="9" x2="17" y2="15"></line>

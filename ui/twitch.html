@@ -521,11 +521,13 @@
         });
       }
 
+      let unlistenTwitchAdd = null;
+
       async function initTauriTwitchBridge() {
         if (!window.__TAURI__) return;
         try {
           if (window.__TAURI__.event && window.__TAURI__.event.listen) {
-            await window.__TAURI__.event.listen('twitch-add-channel', (ev) => {
+            unlistenTwitchAdd = await window.__TAURI__.event.listen('twitch-add-channel', (ev) => {
               if (ev && ev.payload) {
                 addChannel(ev.payload);
               }
@@ -539,6 +541,10 @@
           }
         } catch(e) {}
       }
+
+      window.addEventListener('beforeunload', () => {
+        try { if (typeof unlistenTwitchAdd === 'function') unlistenTwitchAdd(); } catch(e) {}
+      });
 
       render();
       initTauriTwitchBridge();

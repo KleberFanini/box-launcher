@@ -8,12 +8,16 @@
 }
 
 :root {
+  --titlebar-h: 34px;
   --bg-main: #0f1015;
+  --bg-titlebar: #12141e;
   --bg-sidebar: #161822;
   --bg-card: #1c1f2e;
   --bg-card-hover: #262a3e;
   --accent: #6366f1;
   --accent-glow: rgba(99, 102, 241, 0.4);
+  --vote-gold: #f59e0b;
+  --vote-gold-bg: rgba(245, 158, 11, 0.14);
   --border: #232738;
   --text-primary: #e2e8f0;
   --text-muted: #94a3b8;
@@ -24,18 +28,422 @@
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
-  background-color: var(--bg-sidebar);
+  background-color: var(--bg-main);
   color: var(--text-primary);
-  width: 54px;
+  width: 100vw;
   height: 100vh;
   overflow: hidden;
   margin: 0;
 }
 
-/* Sidebar Container */
+/* =========================================================
+   CUSTOM TITLEBAR (ESTILO IDLEDECK - 34px)
+   ========================================================= */
+.titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: var(--titlebar-h);
+  background: var(--bg-titlebar);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 10px;
+  z-index: 100;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.tb-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding-right: 2px;
+}
+
+.tb-app-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #ff4757;
+  position: relative;
+  overflow: visible;
+  background: #ff4757;
+  flex-shrink: 0;
+}
+
+.tb-ball-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 50%;
+  background: #ef4444;
+  border-radius: 9px 9px 0 0;
+}
+
+.tb-ball-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 50%;
+  background: #ffffff;
+  border-radius: 0 0 9px 9px;
+}
+
+.tb-ball-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 6px;
+  height: 6px;
+  background: #1e293b;
+  border: 1.5px solid #ffffff;
+  border-radius: 50%;
+  z-index: 2;
+}
+
+.tb-online-dot {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  border: 1.5px solid var(--bg-titlebar);
+  z-index: 3;
+}
+
+.tb-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f1f5f9;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.tb-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+/* Abas rápidas na Titlebar */
+.tb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tb-tab {
+  height: 22px;
+  min-width: 28px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+  outline: none;
+}
+
+.tb-tab:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.tb-tab.active {
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(99, 102, 241, 0.6);
+  color: #ffffff;
+}
+
+.tb-tab-add {
+  min-width: 22px;
+  padding: 0;
+  color: var(--text-dim);
+}
+
+.tb-tab-add:hover {
+  color: #ffffff;
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.tb-tab-add svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Área Arrastável Central */
+.titlebar-drag {
+  flex: 1;
+  height: 100%;
+  min-width: 24px;
+}
+
+/* Lado Direito da Titlebar */
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+/* Controle de Zoom Desktop no Modo Grade 2x2 */
+.tb-zoom-ctrl {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  background: var(--bg-card);
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  border-radius: 6px;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+
+.tb-zoom-btn {
+  width: 22px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  outline: none;
+}
+
+.tb-zoom-btn:hover {
+  background: var(--bg-card-hover);
+  color: #ffffff;
+}
+
+.tb-zoom-val {
+  height: 100%;
+  padding: 0 7px;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: #a5b4fc;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  outline: none;
+}
+
+.tb-zoom-val:hover {
+  background: rgba(99, 102, 241, 0.2);
+  color: #ffffff;
+}
+
+/* Botão Interativo de Voto TopIdle */
+.tb-vote-btn {
+  height: 24px;
+  padding: 0 9px 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.18s ease;
+  outline: none;
+  white-space: nowrap;
+}
+
+.tb-vote-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.tb-vote-btn.ready {
+  background: var(--vote-gold-bg);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.16);
+}
+
+.tb-vote-btn.ready:hover {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: #fbbf24;
+  color: #fde68a;
+}
+
+.tb-vote-coin {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vote-gold);
+}
+
+.tb-vote-coin svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tb-vote-text {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Botão Lives (Multi-Twitch) */
+.tb-lives-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+  outline: none;
+}
+
+.tb-lives-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.tb-lives-btn.has-lives .tb-lives-count {
+  color: #c084fc;
+}
+
+.tb-lives-btn.active {
+  background: rgba(145, 70, 255, 0.18);
+  border-color: rgba(145, 70, 255, 0.5);
+  color: #e9d5ff;
+}
+
+.tb-lives-count {
+  font-weight: 800;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ícones de Utilidades Rápidas */
+.tb-utils {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tb-icon-btn {
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+  outline: none;
+}
+
+.tb-icon-btn:hover {
+  background: var(--bg-card-hover);
+  color: #ffffff;
+}
+
+.tb-icon-btn.active {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(99, 102, 241, 0.55);
+  color: #a5b4fc;
+}
+
+.tb-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Controles Nativos Customizados da Janela (Min / Max / Close) */
+.tb-win-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  margin-left: 2px;
+}
+
+.tb-win-btn {
+  width: 40px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease;
+  outline: none;
+}
+
+.tb-win-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.tb-win-btn.tb-win-close:hover {
+  background: #e11d48;
+  color: #ffffff;
+}
+
+.tb-win-btn svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* =========================================================
+   SIDEBAR LATERAL (ABAIXO DA TITLEBAR)
+   ========================================================= */
 .sidebar {
+  position: fixed;
+  top: var(--titlebar-h);
+  left: 0;
   width: 54px;
-  height: 100vh;
+  height: calc(100vh - var(--titlebar-h));
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -43,7 +451,6 @@ body {
   align-items: center;
   padding: 8px 0 8px 0;
   box-shadow: 2px 0 12px rgba(0, 0, 0, 0.35);
-  position: relative;
 }
 
 /* Collapse / Expand Button */
@@ -75,7 +482,6 @@ body {
   transition: transform 0.2s ease;
 }
 
-body.sidebar-collapsed,
 body.sidebar-collapsed .sidebar {
   width: 20px;
   padding: 0;
@@ -227,13 +633,12 @@ body.sidebar-collapsed .collapse-icon {
   opacity: 1;
 }
 
-/* In Grid mode, active account might also show differently */
 body.is-grid .account-btn {
   border-color: rgba(99, 102, 241, 0.35);
   color: var(--text-primary);
 }
 
-/* Status Online Dot */
+/* Status Dot: verde quando ativa na RAM, apagado quando descarregada (0 MB RAM) */
 .status-dot {
   position: absolute;
   bottom: 3px;
@@ -241,8 +646,21 @@ body.is-grid .account-btn {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: transparent;
+  border: 1px solid var(--text-dim);
+  opacity: 0.45;
+  transition: background-color 0.2s ease, opacity 0.2s ease;
+}
+
+.status-dot.online {
   background: var(--success);
+  border-color: var(--success);
   box-shadow: 0 0 4px var(--success);
+  opacity: 1;
+}
+
+.tb-tab.unloaded {
+  opacity: 0.55;
 }
 
 /* Divider */
@@ -309,7 +727,6 @@ body.is-grid .account-btn {
   margin-top: 1px;
 }
 
-/* Mute Button Active (Muted state) */
 .tool-btn.muted {
   color: var(--danger);
   border-color: rgba(239, 68, 68, 0.4);
@@ -408,32 +825,28 @@ body.is-grid .account-btn {
   height: 16px;
 }
 
-
-/* macOS Overlay Titlebar & Traffic Lights Adaptation */
-.mac-drag-handle {
-  display: none;
-}
-
-body.is-mac .sidebar {
-  padding-top: 38px;
-}
-
-body.is-mac .mac-drag-handle {
-  display: block;
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 38px;
-  -webkit-app-region: drag;
-  z-index: 10;
-}
-
-/* Ensure all interactive buttons inside sidebar are clickable */
+/* Garante que todos os botões e elementos interativos sejam clicáveis (no-drag) */
 button,
+.tb-tab,
+.tb-zoom-ctrl,
+.tb-zoom-btn,
+.tb-zoom-val,
+.tb-vote-btn,
+.tb-lives-btn,
+.tb-icon-btn,
+.tb-win-btn,
 .account-btn,
 .tool-btn,
 .brand,
 .idle-shield {
   -webkit-app-region: no-drag;
+}
+
+/* macOS traffic lights offset */
+body.is-mac .titlebar {
+  padding-left: 74px;
+}
+
+body.is-mac .tb-win-controls {
+  display: none;
 }

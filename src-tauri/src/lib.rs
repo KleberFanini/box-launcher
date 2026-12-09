@@ -10,69 +10,29 @@ use tauri_plugin_opener::OpenerExt;
 
 // Constante com a URL padrão do jogo, configurável
 pub const DEFAULT_URL: &str = "https://pokeafk.io";
+pub const DEFAULT_TOPIDLE_URL: &str = "https://topidle.com";
+pub const TITLEBAR_HEIGHT: f64 = 34.0;
 pub const SIDEBAR_WIDTH_EXPANDED: f64 = 54.0;
 pub const SIDEBAR_WIDTH_COLLAPSED: f64 = 20.0;
 pub const NUM_ACCOUNTS: usize = 4;
 
-// Flags de linha de comando exclusivas do Windows (Microsoft Edge WebView2 / Chromium)
+// Flags de linha de comando otimizadas para Windows (Microsoft Edge WebView2 / Chromium):
+// - Mantém timers/WebSockets ativos em background (jogo idle não congela)
+// - Limita heap V8 (256 MB) e caches de disco/mídia (32 MB / 16 MB) para baixo consumo de RAM
+// - Desativa recursos supérfluos do Chromium (Translate, Sync, Extensions, MediaRouter, Autofill)
 #[cfg(target_os = "windows")]
-pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --js-flags=\"--max-old-space-size=512\"";
+pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --disk-cache-size=33554432 --media-cache-size=16777216 --disable-extensions --disable-sync --disable-default-apps --disable-component-update --disable-domain-reliability --no-first-run --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,AutofillServerCommunication --js-flags=\"--max-old-space-size=256\"";
 
-// Script injetado apenas no domínio do jogo para controle de áudio e links externos
+// Script mínimo injetado apenas no domínio do jogo para redirecionar links externos (votação/redes)
+// Controle de áudio agora é 100% nativo no motor WebView2 (ICoreWebView2_8::SetIsMuted), eliminando
+// monkey-patching de AudioContext e vazamento de memória do array capturedAudioContexts.
 pub const AUDIO_INIT_SCRIPT: &str = r#"
 (function() {
-    // Executa apenas no domínio do jogo para não interferir em iframes de terceiros (ex: Cloudflare Turnstile)
     const host = (window.location && window.location.hostname || '').toLowerCase();
     if (host !== 'pokeafk.io' && !host.endsWith('.pokeafk.io')) {
         return;
     }
 
-    // === CONTROLE DE ÁUDIO VIA POSTMESSAGE (SEM VARIÁVEIS GLOBAIS NO WINDOW) ===
-    let isMuted = false;
-    const capturedAudioContexts = [];
-
-    const OrigAudioContext = window.AudioContext || window.webkitAudioContext;
-    if (OrigAudioContext) {
-        window.AudioContext = function(...args) {
-            const ctx = new OrigAudioContext(...args);
-            capturedAudioContexts.push(ctx);
-            if (isMuted) {
-                try { ctx.suspend(); } catch(e) {}
-            }
-            return ctx;
-        };
-        window.AudioContext.prototype = OrigAudioContext.prototype;
-        if (window.webkitAudioContext) {
-            window.webkitAudioContext = window.AudioContext;
-        }
-    }
-
-    const origPlay = HTMLMediaElement.prototype.play;
-    HTMLMediaElement.prototype.play = function() {
-        if (isMuted) {
-            this.muted = true;
-        }
-        return origPlay.apply(this, arguments);
-    };
-
-    window.addEventListener('message', function(e) {
-        if (!e.data || e.data.type !== 'POKEBOX_AUDIO_CONTROL') return;
-        isMuted = !!e.data.muted;
-        document.querySelectorAll('audio, video').forEach(el => {
-            el.muted = isMuted;
-        });
-        capturedAudioContexts.forEach(ctx => {
-            try {
-                if (isMuted && ctx.state === 'running') {
-                    ctx.suspend();
-                } else if (!isMuted && ctx.state === 'suspended') {
-                    ctx.resume();
-                }
-            } catch(err) {}
-        });
-    });
-
-    // === INTERCEPTAÇÃO DE LINKS EXTERNOS / POPUPS (ex: Votação) ===
     function isInternalOrAuth(urlStr) {
         try {
             const parsed = new URL(urlStr, window.location.href);
@@ -85,14 +45,12 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         }
     }
 
-    // Intercepta window.open para desviar popups externos ao navegador do sistema
     const origOpen = window.open;
     window.open = function(url, target, features) {
         if (url && typeof url === 'string') {
             try {
                 const parsed = new URL(url, window.location.href);
                 if (!isInternalOrAuth(parsed.href)) {
-                    // Força target _blank para que o Tauri/WebView2 acione on_new_window e abra no navegador padrão
                     return origOpen.call(window, parsed.href, '_blank', features);
                 }
             } catch(e) {}
@@ -100,7 +58,6 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         return origOpen.apply(window, arguments);
     };
 
-    // Intercepta cliques em links externos (ex: votação TopIdle, redes sociais)
     ['click', 'auxclick'].forEach(function(evtName) {
         document.addEventListener(evtName, function(e) {
             const a = e.target && e.target.closest ? e.target.closest('a') : null;
@@ -110,9 +67,7 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
             try {
                 const parsed = new URL(href, window.location.href);
                 if (!isInternalOrAuth(parsed.href)) {
-                    // Previne abrir no próprio webview do jogo
                     e.preventDefault();
-                    // Invoca abertura com _blank que aciona on_new_window do Tauri
                     window.open(parsed.href, '_blank');
                 }
             } catch(err) {}
@@ -134,6 +89,12 @@ pub struct LauncherState {
     pub is_muted: bool,
     pub is_twitch: bool,
     pub sidebar_collapsed: bool,
+    pub always_on_top: bool,
+    pub twitch_live_count: usize,
+    pub grid_zoom: f64,
+    pub grid_zoom_auto: bool,
+    pub effective_grid_zoom: f64,
+    pub loaded_accounts: Vec<usize>,
 }
 
 impl Default for LauncherState {
@@ -144,6 +105,12 @@ impl Default for LauncherState {
             is_muted: false,
             is_twitch: false,
             sidebar_collapsed: false,
+            always_on_top: false,
+            twitch_live_count: 0,
+            grid_zoom: 0.65,
+            grid_zoom_auto: true,
+            effective_grid_zoom: 0.65,
+            loaded_accounts: Vec::new(),
         }
     }
 }
@@ -168,8 +135,11 @@ pub struct TwitchConfig {
 
 pub struct AppState {
     pub state: Mutex<LauncherState>,
+    pub view_lock: Mutex<()>,
     pub pending_twitch_channel: Mutex<Option<String>>,
     pub twitch_config: Mutex<TwitchConfig>,
+    pub topidle_urls: Mutex<std::collections::HashMap<usize, String>>,
+    pub next_instance_id: Mutex<usize>,
 }
 
 fn log_debug(msg: &str) {
@@ -189,13 +159,21 @@ fn log_debug(msg: &str) {
 }
 
 fn ensure_dir_permissions(dir: &std::path::Path) {
+    let is_new = !dir.exists();
     let _ = std::fs::create_dir_all(dir);
     #[cfg(target_os = "windows")]
-    {
+    if is_new {
         use std::os::windows::process::CommandExt;
         let path_str = dir.to_string_lossy().to_string();
         let _ = std::process::Command::new("icacls")
-            .args([&path_str, "/grant", "*S-1-15-2-1:(OI)(CI)F", "/grant", "*S-1-5-32-545:(OI)(CI)F", "/t", "/c"])
+            .args([
+                &path_str,
+                "/grant",
+                "*S-1-15-2-1:(OI)(CI)F",
+                "/grant",
+                "*S-1-5-32-545:(OI)(CI)F",
+                "/c",
+            ])
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .output();
     }
@@ -319,6 +297,15 @@ pub fn open_topidle_window(app: &AppHandle, account: usize, url_str: &str) {
         }
     }
 
+    // Memoriza a última URL do TopIdle da conta e avisa a barra superior para sincronizar o timer de voto
+    if let Ok(mut urls) = app.state::<AppState>().topidle_urls.lock() {
+        urls.insert(account, url_str.to_string());
+    }
+    let _ = app.emit(
+        "topidle-opened",
+        serde_json::json!({ "account": account, "url": url_str }),
+    );
+
     let app_handle = app.clone();
     let url_owned = url_str.to_string();
     std::thread::spawn(move || {
@@ -435,7 +422,40 @@ fn is_allowed_game_navigation(url: &Url) -> bool {
     false
 }
 
+/// Ajusta o alvo de consumo de memória do WebView2 no Windows (ICoreWebView2_19):
+/// - `low = true` (abas ocultas): libera caches de imagens/V8 agressivamente SEM congelar timers JS do jogo idle
+/// - `low = false` (abas visíveis): desempenho normal imediato
+fn set_webview_memory_low(wv: &tauri::Webview, low: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = wv.with_webview(move |platform_webview| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows::core::Interface;
+            unsafe {
+                if let Ok(core) = platform_webview.controller().CoreWebView2() {
+                    if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                        let level = if low {
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                        } else {
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                        };
+                        let _ = core19.SetMemoryUsageTargetLevel(level);
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (wv, low);
+    }
+}
+
 fn hide_child_webview(wv: &tauri::Webview) {
+    set_webview_memory_low(wv, true);
     #[cfg(target_os = "macos")]
     {
         // No macOS, ocultar a webview (hide()) faz o WKWebView suspender a execução de timers JS.
@@ -485,7 +505,7 @@ fn twitch_stream_rect(
     let card_header_h = 26.0;
 
     let area_x = sidebar_w + pad;
-    let area_y = topbar_h + pad;
+    let area_y = TITLEBAR_HEIGHT + topbar_h + pad;
     let area_w = (content_w - pad * 2.0).max(100.0);
     let area_h = (content_h - topbar_h - pad * 2.0).max(80.0);
 
@@ -512,7 +532,7 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
 
     let sidebar_w = current_sidebar_width(state);
     let content_w = (win_w - sidebar_w).max(100.0);
-    let content_h = win_h.max(100.0);
+    let content_h = (win_h - TITLEBAR_HEIGHT).max(100.0);
 
     if state.is_twitch {
         // Oculta as contas (mantendo execução em background) e exibe a aba Multi-Twitch
@@ -524,7 +544,7 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
         }
         if let Some(twitch_wv) = window.get_webview("twitch_view") {
             let _ = twitch_wv.set_bounds(Rect {
-                position: LogicalPosition::new(sidebar_w, 0.0).into(),
+                position: LogicalPosition::new(sidebar_w, TITLEBAR_HEIGHT).into(),
                 size: LogicalSize::new(content_w, content_h).into(),
             });
             let _ = twitch_wv.show();
@@ -609,21 +629,44 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
     }
 
     if state.is_grid {
-        // Modo Grid 2x2: Divide a área útil em 4 quadrantes iguais
+        // Modo Grid 2x2: Divide a área útil em 4 quadrantes iguais e aplica zoom Desktop
+        // mantendo largura lógica (window.innerWidth >= 1060px no modo Auto) para impedir layout mobile
         let half_w = (content_w / 2.0).floor();
         let half_h = (content_h / 2.0).floor();
         let rem_w = content_w - half_w;
         let rem_h = content_h - half_h;
 
+        let effective_zoom = if state.grid_zoom_auto {
+            ((half_w / 1060.0) * 100.0).floor() / 100.0
+        } else {
+            state.grid_zoom
+        }
+        .clamp(0.50, 1.00);
+
+        // Sincroniza effective_grid_zoom se mudou (ex: ao redimensionar a janela em modo Auto)
+        {
+            let app_state = window.app_handle().state::<AppState>();
+            let mut changed_state = None;
+            if let Ok(mut st) = app_state.state.lock() {
+                if (st.effective_grid_zoom - effective_zoom).abs() > 0.005 {
+                    st.effective_grid_zoom = effective_zoom;
+                    changed_state = Some(st.clone());
+                }
+            }
+            if let Some(updated) = changed_state {
+                let _ = window.app_handle().emit("state-changed", &updated);
+            }
+        }
+
         let grid_bounds = [
             // C1: Top-Left
-            (sidebar_w, 0.0, half_w, half_h),
+            (sidebar_w, TITLEBAR_HEIGHT, half_w, half_h),
             // C2: Top-Right
-            (sidebar_w + half_w, 0.0, rem_w, half_h),
+            (sidebar_w + half_w, TITLEBAR_HEIGHT, rem_w, half_h),
             // C3: Bottom-Left
-            (sidebar_w, half_h, half_w, rem_h),
+            (sidebar_w, TITLEBAR_HEIGHT + half_h, half_w, rem_h),
             // C4: Bottom-Right
-            (sidebar_w + half_w, half_h, rem_w, rem_h),
+            (sidebar_w + half_w, TITLEBAR_HEIGHT + half_h, rem_w, rem_h),
         ];
 
         for i in 1..=NUM_ACCOUNTS {
@@ -634,19 +677,23 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
                     position: LogicalPosition::new(x, y).into(),
                     size: LogicalSize::new(w, h).into(),
                 });
+                set_webview_memory_low(&wv, false);
+                let _ = wv.set_zoom(effective_zoom);
                 let _ = wv.show();
             }
         }
     } else {
-        // Modo Individual: Apenas a conta ativa é exibida na área útil
+        // Modo Individual: Restaura zoom 100% (1.0) e ativa modo Low-RAM nas contas ocultas
         for i in 1..=NUM_ACCOUNTS {
             let label = format!("conta_{}", i);
             if let Some(wv) = window.get_webview(&label) {
+                let _ = wv.set_zoom(1.0);
                 if i == state.active_account {
                     let _ = wv.set_bounds(Rect {
-                        position: LogicalPosition::new(sidebar_w, 0.0).into(),
+                        position: LogicalPosition::new(sidebar_w, TITLEBAR_HEIGHT).into(),
                         size: LogicalSize::new(content_w, content_h).into(),
                     });
+                    set_webview_memory_low(&wv, false);
                     let _ = wv.show();
                     let _ = wv.set_focus();
                 } else {
@@ -668,7 +715,7 @@ pub fn ensure_twitch_webview(app: &AppHandle, state: &LauncherState) {
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
     let sidebar_w = current_sidebar_width(state);
     let content_w = (logical_size.width - sidebar_w).max(100.0);
-    let content_h = logical_size.height.max(100.0);
+    let content_h = (logical_size.height - TITLEBAR_HEIGHT).max(100.0);
 
     let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
         std::env::temp_dir().join("pokeafk_launcher_data")
@@ -705,7 +752,7 @@ pub fn ensure_twitch_webview(app: &AppHandle, state: &LauncherState) {
 
     if let Err(e) = window.add_child(
         webview_builder,
-        LogicalPosition::new(sidebar_w, 0.0),
+        LogicalPosition::new(sidebar_w, TITLEBAR_HEIGHT),
         LogicalSize::new(content_w, content_h),
     ) {
         log_debug(&format!("[PokeBox] Erro ao criar twitch_view: {:?}", e));
@@ -716,6 +763,7 @@ pub fn switch_account_internal(app: &AppHandle, account: usize) {
     if account < 1 || account > NUM_ACCOUNTS {
         return;
     }
+    let _ = ensure_single_game_view(app, account);
     let app_state = app.state::<AppState>();
     let current_state = {
         let mut st = app_state.state.lock().unwrap();
@@ -731,11 +779,55 @@ pub fn switch_account_internal(app: &AppHandle, account: usize) {
     let _ = app.emit("state-changed", &current_state);
 }
 
-pub fn toggle_grid_internal(app: &AppHandle) {
+pub fn close_account_internal(app: &AppHandle, account: usize) {
+    if account < 1 || account > NUM_ACCOUNTS {
+        return;
+    }
+    let label = format!("conta_{}", account);
+    if let Some(win) = app.get_window("main") {
+        if let Some(wv) = win.get_webview(&label) {
+            let _ = wv.close();
+            log_debug(&format!("[PokeBox] {} descarregada (RAM liberada)", label));
+        }
+    }
+
     let app_state = app.state::<AppState>();
     let current_state = {
         let mut st = app_state.state.lock().unwrap();
-        st.is_grid = !st.is_grid;
+        st.loaded_accounts.retain(|&x| x != account);
+        if st.active_account == account {
+            if let Some(&next_acc) = st.loaded_accounts.first() {
+                st.active_account = next_acc;
+            }
+        }
+        if st.loaded_accounts.is_empty() {
+            st.is_grid = false;
+        }
+        st.clone()
+    };
+
+    if let Some(win) = app.get_window("main") {
+        apply_layout(&win, &current_state);
+    }
+    let _ = app.emit("state-changed", &current_state);
+}
+
+pub fn toggle_grid_internal(app: &AppHandle) {
+    let app_state = app.state::<AppState>();
+    let will_be_grid = {
+        let st = app_state.state.lock().unwrap();
+        !st.is_grid
+    };
+
+    if will_be_grid {
+        for i in 1..=NUM_ACCOUNTS {
+            let _ = ensure_single_game_view(app, i);
+        }
+    }
+
+    let current_state = {
+        let mut st = app_state.state.lock().unwrap();
+        st.is_grid = will_be_grid;
         st.is_twitch = false;
         st.clone()
     };
@@ -744,6 +836,27 @@ pub fn toggle_grid_internal(app: &AppHandle) {
         apply_layout(&win, &current_state);
     }
     let _ = app.emit("state-changed", &current_state);
+}
+
+pub fn set_grid_zoom_internal(app: &AppHandle, zoom: Option<f64>, auto: bool) {
+    let app_state = app.state::<AppState>();
+    let current_state = {
+        let mut st = app_state.state.lock().unwrap();
+        st.grid_zoom_auto = auto;
+        if let Some(z) = zoom {
+            st.grid_zoom = z.clamp(0.50, 1.00);
+            if !auto {
+                st.effective_grid_zoom = st.grid_zoom;
+            }
+        }
+        st.clone()
+    };
+
+    if let Some(win) = app.get_window("main") {
+        apply_layout(&win, &current_state);
+    }
+    let updated = app_state.state.lock().unwrap().clone();
+    let _ = app.emit("state-changed", &updated);
 }
 
 pub fn is_topidle_url(url: &Url) -> bool {
@@ -877,12 +990,12 @@ pub fn toggle_mute_internal(app: &AppHandle) {
         (st.is_muted, st.clone())
     };
 
-    let script = format!("window.postMessage({{ type: 'POKEBOX_AUDIO_CONTROL', muted: {} }}, '*');", is_muted);
+    // Usa mute 100% nativo no WebView2 (ICoreWebView2_8::SetIsMuted), sem JS injetado e sem vazamento de AudioContext
     if let Some(win) = app.get_window("main") {
         for i in 1..=NUM_ACCOUNTS {
             let label = format!("conta_{}", i);
             if let Some(wv) = win.get_webview(&label) {
-                let _ = wv.eval(&script);
+                set_webview_tab_muted(&wv, is_muted);
             }
         }
     }
@@ -915,19 +1028,28 @@ pub fn reload_active_internal(app: &AppHandle) {
     }
 }
 
-pub fn create_game_views(app: &AppHandle) -> Result<(), String> {
-    log_debug("[PokeBox] create_game_views iniciado");
+pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), String> {
+    if account < 1 || account > NUM_ACCOUNTS {
+        return Err("Conta inválida".to_string());
+    }
+
+    let app_state = app.state::<AppState>();
+    let _guard = app_state.view_lock.lock().unwrap();
+
     let window = app.get_window("main").ok_or("Janela principal não encontrada")?;
+    let label = format!("conta_{}", account);
+    if window.get_webview(&label).is_some() {
+        return Ok(());
+    }
 
     let inner_size = window.inner_size().map_err(|e| e.to_string())?;
     let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
     let width = logical_size.width;
-    let height = logical_size.height;
-    let sidebar_w = {
-        let app_state = app.state::<AppState>();
+    let height = (logical_size.height - TITLEBAR_HEIGHT).max(100.0);
+    let (sidebar_w, is_muted) = {
         let st = app_state.state.lock().unwrap();
-        current_sidebar_width(&st)
+        (current_sidebar_width(&st), st.is_muted)
     };
     let content_w = (width - sidebar_w).max(100.0);
 
@@ -935,119 +1057,148 @@ pub fn create_game_views(app: &AppHandle) -> Result<(), String> {
         std::env::temp_dir().join("pokeafk_launcher_data")
     });
     let _ = std::fs::create_dir_all(&app_data_dir);
-    log_debug(&format!("[PokeBox] app_data_dir: {:?}", app_data_dir));
 
-    for i in 1..=NUM_ACCOUNTS {
-        let label = format!("conta_{}", i);
-        if window.get_webview(&label).is_some() {
-            log_debug(&format!("[PokeBox] Webview {} já existe", label));
-            continue;
-        }
+    let profile_dir = app_data_dir.join("profiles").join(&label);
+    ensure_dir_permissions(&profile_dir);
+    log_debug(&format!("[PokeBox] Criando webview {} em {:?}", label, profile_dir));
 
-        let profile_dir = app_data_dir.join("profiles").join(&label);
-        ensure_dir_permissions(&profile_dir);
-        log_debug(&format!("[PokeBox] Criando webview {} em {:?}", label, profile_dir));
+    let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
 
-        let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
+    let label_win = label.clone();
+    let label_nav = label.clone();
+    let app_handle_new_win = app.clone();
+    let app_handle_nav = app.clone();
 
-        let label_win = label.clone();
-        let label_nav = label.clone();
-        let app_handle_new_win = app.clone();
-        let app_handle_nav = app.clone();
+    let mut webview_builder = WebviewBuilder::new(&label, game_url)
+        .initialization_script(AUDIO_INIT_SCRIPT);
 
-        let mut webview_builder = WebviewBuilder::new(&label, game_url)
-            .initialization_script(AUDIO_INIT_SCRIPT);
-
-        // Isolamento de sessão no Windows (diretório isolado para WebView2)
-        #[cfg(target_os = "windows")]
-        {
-            webview_builder = webview_builder
-                .data_directory(profile_dir)
-                .additional_browser_args(BROWSER_ARGS);
-        }
-
-        // Isolamento de sessão no macOS (WKWebsiteDataStore com identificador único de 16 bytes para WKWebView)
-        #[cfg(target_os = "macos")]
-        {
-            webview_builder = webview_builder
-                .data_directory(profile_dir)
-                .data_store_identifier(get_account_data_store_id(i));
-        }
-
-        // Outros sistemas operacionais
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            webview_builder = webview_builder.data_directory(profile_dir);
-        }
-
-        let webview_builder = webview_builder
-            .on_new_window(move |url, _features| {
-                let url_str = url.as_str().to_string();
-                log_debug(&format!("[PokeBox Webview {}] on_new_window interceptado: {}", label_win, url_str));
-                if let Some(channel) = extract_twitch_channel(&url) {
-                    open_twitch_with_channel(&app_handle_new_win, &channel);
-                } else if is_topidle_url(&url) {
-                    open_topidle_window(&app_handle_new_win, i, &url_str);
-                } else {
-                    open_external_url(&app_handle_new_win, &url_str);
-                }
-                NewWindowResponse::Deny
-            })
-            .on_navigation(move |url| {
-                let url_str = url.as_str().to_string();
-                log_debug(&format!("[PokeBox Webview {}] on_navigation recebido: {}", label_nav, url_str));
-                if is_allowed_game_navigation(url) {
-                    true
-                } else if let Some(channel) = extract_twitch_channel(url) {
-                    log_debug(&format!("[PokeBox Webview {}] on_navigation abriu live na aba Twitch: {}", label_nav, channel));
-                    open_twitch_with_channel(&app_handle_nav, &channel);
-                    false
-                } else if is_topidle_url(url) {
-                    log_debug(&format!("[PokeBox Webview {}] on_navigation abriu janela TopIdle da conta: {}", label_nav, url_str));
-                    open_topidle_window(&app_handle_nav, i, &url_str);
-                    false
-                } else {
-                    log_debug(&format!("[PokeBox Webview {}] on_navigation desviou link externo: {}", label_nav, url_str));
-                    open_external_url(&app_handle_nav, &url_str);
-                    false
-                }
-            });
-
-        log_debug(&format!("[PokeBox] Chamando window.add_child para {}", label));
-        let child_wv = window.add_child(
-            webview_builder,
-            LogicalPosition::new(sidebar_w, 0.0),
-            LogicalSize::new(content_w, height),
-        ).map_err(|e| {
-            let err_msg = format!("Erro ao acoplar webview {}: {:?}", label, e);
-            log_debug(&err_msg);
-            err_msg
-        })?;
-
-        if i != 1 {
-            hide_child_webview(&child_wv);
-        }
-        log_debug(&format!("[PokeBox] Webview {} acoplada com sucesso!", label));
+    #[cfg(target_os = "windows")]
+    {
+        webview_builder = webview_builder
+            .data_directory(profile_dir)
+            .additional_browser_args(BROWSER_ARGS);
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        webview_builder = webview_builder
+            .data_directory(profile_dir)
+            .data_store_identifier(get_account_data_store_id(account));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        webview_builder = webview_builder.data_directory(profile_dir);
+    }
+
+    let webview_builder = webview_builder
+        .on_new_window(move |url, _features| {
+            let url_str = url.as_str().to_string();
+            log_debug(&format!("[PokeBox Webview {}] on_new_window interceptado: {}", label_win, url_str));
+            if let Some(channel) = extract_twitch_channel(&url) {
+                open_twitch_with_channel(&app_handle_new_win, &channel);
+            } else if is_topidle_url(&url) {
+                open_topidle_window(&app_handle_new_win, account, &url_str);
+            } else {
+                open_external_url(&app_handle_new_win, &url_str);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_navigation(move |url| {
+            let url_str = url.as_str().to_string();
+            log_debug(&format!("[PokeBox Webview {}] on_navigation recebido: {}", label_nav, url_str));
+            if is_allowed_game_navigation(url) {
+                true
+            } else if let Some(channel) = extract_twitch_channel(url) {
+                log_debug(&format!("[PokeBox Webview {}] on_navigation abriu live na aba Twitch: {}", label_nav, channel));
+                open_twitch_with_channel(&app_handle_nav, &channel);
+                false
+            } else if is_topidle_url(url) {
+                log_debug(&format!("[PokeBox Webview {}] on_navigation abriu janela TopIdle da conta: {}", label_nav, url_str));
+                open_topidle_window(&app_handle_nav, account, &url_str);
+                false
+            } else {
+                log_debug(&format!("[PokeBox Webview {}] on_navigation desviou link externo: {}", label_nav, url_str));
+                open_external_url(&app_handle_nav, &url_str);
+                false
+            }
+        });
+
+    let child_wv = window.add_child(
+        webview_builder,
+        LogicalPosition::new(sidebar_w, TITLEBAR_HEIGHT),
+        LogicalSize::new(content_w, height),
+    ).map_err(|e| {
+        let err_msg = format!("Erro ao acoplar webview {}: {:?}", label, e);
+        log_debug(&err_msg);
+        err_msg
+    })?;
+
+    if is_muted {
+        set_webview_tab_muted(&child_wv, true);
+    }
+
+    let updated = {
+        let mut st = app_state.state.lock().unwrap();
+        if !st.loaded_accounts.contains(&account) {
+            st.loaded_accounts.push(account);
+            st.loaded_accounts.sort_unstable();
+        }
+        st.clone()
+    };
+
+    if account != updated.active_account && !updated.is_grid {
+        hide_child_webview(&child_wv);
+    }
+    let _ = app.emit("state-changed", &updated);
+    log_debug(&format!("[PokeBox] Webview {} acoplada com sucesso!", label));
+    Ok(())
+}
+
+pub fn create_game_views(app: &AppHandle) -> Result<(), String> {
+    log_debug("[PokeBox] create_game_views iniciado");
+    for i in 1..=NUM_ACCOUNTS {
+        ensure_single_game_view(app, i)?;
+    }
     log_debug("[PokeBox] Todas as 4 contas inicializadas com sucesso!");
     Ok(())
 }
 
 // Comandos Tauri invocáveis pelo frontend
 #[tauri::command]
-fn init_game_views(app: AppHandle) -> Result<(), String> {
-    create_game_views(&app)
+async fn init_game_views(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || create_game_views(&app))
+        .await
+        .map_err(|e| format!("{:?}", e))?
 }
 
 #[tauri::command]
-fn switch_account(app: AppHandle, account: usize) {
-    switch_account_internal(&app, account);
+async fn switch_account(app: AppHandle, account: usize) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        switch_account_internal(&app, account);
+    })
+    .await;
 }
 
 #[tauri::command]
-fn toggle_grid(app: AppHandle) {
-    toggle_grid_internal(&app);
+async fn close_account(app: AppHandle, account: usize) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        close_account_internal(&app, account);
+    })
+    .await;
+}
+
+#[tauri::command]
+async fn toggle_grid(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        toggle_grid_internal(&app);
+    })
+    .await;
+}
+
+#[tauri::command]
+fn set_grid_zoom(app: AppHandle, zoom: Option<f64>, auto: bool) {
+    set_grid_zoom_internal(&app, zoom, auto);
 }
 
 #[tauri::command]
@@ -1318,8 +1469,16 @@ fn read_system_stats() -> SystemStats {
 }
 
 #[tauri::command]
-fn get_system_stats() -> SystemStats {
-    read_system_stats()
+async fn get_system_stats() -> SystemStats {
+    tauri::async_runtime::spawn_blocking(read_system_stats)
+        .await
+        .unwrap_or(SystemStats {
+            cpu_percent: 0,
+            ram_percent: 0,
+            app_ram_mb: 0,
+            ram_total_gb: 0.0,
+            proc_count: 1,
+        })
 }
 
 #[tauri::command]
@@ -1418,6 +1577,17 @@ fn sync_twitch_streams(
         prev
     };
 
+    // Atualiza contador de lives no estado da barra superior
+    {
+        let app_state = app.state::<AppState>();
+        let updated = {
+            let mut st = app_state.state.lock().unwrap();
+            st.twitch_live_count = if paused_all { 0 } else { sanitized.len() };
+            st.clone()
+        };
+        let _ = app.emit("state-changed", &updated);
+    }
+
     std::thread::spawn(move || {
         let Some(window) = app.get_window("main") else { return };
         let Ok(inner_size) = window.inner_size() else { return };
@@ -1426,7 +1596,7 @@ fn sync_twitch_streams(
         let st_now = app.state::<AppState>().state.lock().unwrap().clone();
         let sidebar_w = current_sidebar_width(&st_now);
         let content_w = (logical_size.width - sidebar_w).max(100.0);
-        let content_h = logical_size.height.max(100.0);
+        let content_h = (logical_size.height - TITLEBAR_HEIGHT).max(100.0);
 
         let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
             std::env::temp_dir().join("pokeafk_launcher_data")
@@ -1647,6 +1817,266 @@ fn get_launcher_state(app: AppHandle) -> LauncherState {
     current_state
 }
 
+// === CONTROLES DA CUSTOM TITLEBAR (JANELA PRINCIPAL E INSTÂNCIAS ISOLADAS) ===
+#[tauri::command]
+fn window_minimize(window: Window) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: Window) -> bool {
+    let is_max = window.is_maximized().unwrap_or(false);
+    if is_max {
+        let _ = window.unmaximize();
+        false
+    } else {
+        let _ = window.maximize();
+        true
+    }
+}
+
+#[tauri::command]
+fn window_is_maximized(window: Window) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: Window) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_toggle_pin(app: AppHandle, window: Window) -> bool {
+    let current = window.is_always_on_top().unwrap_or(false);
+    let next = !current;
+    let _ = window.set_always_on_top(next);
+
+    if window.label() == "main" {
+        let app_state = app.state::<AppState>();
+        let updated = {
+            let mut st = app_state.state.lock().unwrap();
+            st.always_on_top = next;
+            st.clone()
+        };
+        let _ = app.emit("state-changed", &updated);
+    }
+
+    next
+}
+
+#[tauri::command]
+fn open_topidle_vote(app: AppHandle, account: usize, custom_url: Option<String>) {
+    let url = custom_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            app.state::<AppState>()
+                .topidle_urls
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&account).cloned())
+        })
+        .unwrap_or_else(|| DEFAULT_TOPIDLE_URL.to_string());
+
+    open_topidle_window(&app, account, &url);
+}
+
+#[tauri::command]
+fn reload_instance_game(app: AppHandle, account: usize) {
+    let win_label = format!("instance_{}", account);
+    let wv_label = format!("instance_game_{}", account);
+    if let Some(win) = app.get_window(&win_label) {
+        if let Some(wv) = win.get_webview(&wv_label) {
+            let _ = wv.reload();
+        }
+    }
+}
+
+#[tauri::command]
+fn mute_instance_game(app: AppHandle, account: usize, muted: bool) {
+    let win_label = format!("instance_{}", account);
+    let wv_label = format!("instance_game_{}", account);
+    if let Some(win) = app.get_window(&win_label) {
+        if let Some(wv) = win.get_webview(&wv_label) {
+            set_webview_tab_muted(&wv, muted);
+        }
+    }
+}
+
+/// Abre uma janela autônoma/isolada com sua própria Custom Titlebar, sessão/cookies separados
+/// e controle independente de voto TopIdle (ex: "Conta 1", "Conta 5", etc.).
+#[tauri::command]
+async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<usize, String> {
+    let target_account = match account {
+        Some(acc) if acc >= 1 => acc,
+        _ => {
+            let app_state = app.state::<AppState>();
+            let mut next = app_state.next_instance_id.lock().unwrap();
+            let id = *next;
+            *next += 1;
+            id
+        }
+    };
+
+    let win_label = format!("instance_{}", target_account);
+    if let Some(existing) = app.get_window(&win_label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(target_account);
+    }
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        let win_label = format!("instance_{}", target_account);
+        let wv_label = format!("instance_game_{}", target_account);
+        let title = format!("Conta {}", target_account);
+
+        let app_data_dir = app_clone.path().app_local_data_dir().unwrap_or_else(|_| {
+            std::env::temp_dir().join("pokeafk_launcher_data")
+        });
+        let ui_profile = app_data_dir.join("profiles").join("ui");
+        let game_profile = app_data_dir
+            .join("profiles")
+            .join(format!("conta_{}", target_account));
+        ensure_dir_permissions(&ui_profile);
+        ensure_dir_permissions(&game_profile);
+
+        let ui_url = format!("instance.html?account={}", target_account);
+        let mut win_builder = WebviewWindowBuilder::new(
+            &app_clone,
+            &win_label,
+            WebviewUrl::App(ui_url.into()),
+        )
+        .title(&title)
+        .inner_size(1100.0, 720.0)
+        .min_inner_size(640.0, 420.0)
+        .decorations(false)
+        .center();
+
+        #[cfg(target_os = "windows")]
+        {
+            win_builder = win_builder
+                .data_directory(ui_profile)
+                .additional_browser_args(BROWSER_ARGS);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            win_builder = win_builder
+                .data_directory(ui_profile)
+                .data_store_identifier([0x50, 0x6F, 0x6B, 0x65, 0x55, 0x49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            win_builder = win_builder.data_directory(ui_profile);
+        }
+
+        let webview_win = win_builder.build().map_err(|e| format!("{:?}", e))?;
+        let window = webview_win.as_ref().window();
+
+        let inner_size = window.inner_size().map_err(|e| e.to_string())?;
+        let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
+        let logical_size = inner_size.to_logical::<f64>(scale_factor);
+        let content_w = logical_size.width.max(100.0);
+        let content_h = (logical_size.height - TITLEBAR_HEIGHT).max(100.0);
+
+        let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
+        let mut child_builder = WebviewBuilder::new(&wv_label, game_url)
+            .initialization_script(AUDIO_INIT_SCRIPT);
+
+        #[cfg(target_os = "windows")]
+        {
+            child_builder = child_builder
+                .data_directory(game_profile)
+                .additional_browser_args(BROWSER_ARGS);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            child_builder = child_builder
+                .data_directory(game_profile)
+                .data_store_identifier(get_account_data_store_id(target_account));
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            child_builder = child_builder.data_directory(game_profile);
+        }
+
+        let app_new_win = app_clone.clone();
+        let app_nav = app_clone.clone();
+        let child_builder = child_builder
+            .on_new_window(move |url, _features| {
+                let url_str = url.as_str().to_string();
+                if let Some(channel) = extract_twitch_channel(&url) {
+                    open_twitch_with_channel(&app_new_win, &channel);
+                } else if is_topidle_url(&url) {
+                    open_topidle_window(&app_new_win, target_account, &url_str);
+                } else {
+                    open_external_url(&app_new_win, &url_str);
+                }
+                NewWindowResponse::Deny
+            })
+            .on_navigation(move |url| {
+                if is_allowed_game_navigation(url) {
+                    true
+                } else if let Some(channel) = extract_twitch_channel(url) {
+                    open_twitch_with_channel(&app_nav, &channel);
+                    false
+                } else if is_topidle_url(url) {
+                    open_topidle_window(&app_nav, target_account, url.as_str());
+                    false
+                } else {
+                    open_external_url(&app_nav, url.as_str());
+                    false
+                }
+            });
+
+        let _ = window.add_child(
+            child_builder,
+            LogicalPosition::new(0.0, TITLEBAR_HEIGHT),
+            LogicalSize::new(content_w, content_h),
+        );
+
+        let win_resize = window.clone();
+        let wv_label_resize = wv_label.clone();
+        window.on_window_event(move |event| {
+            match event {
+                tauri::WindowEvent::Resized(_) => {
+                    if let (Ok(sz), Ok(sf)) = (win_resize.inner_size(), win_resize.scale_factor()) {
+                        let logical = sz.to_logical::<f64>(sf);
+                        if let Some(child) = win_resize.get_webview(&wv_label_resize) {
+                            let _ = child.set_bounds(Rect {
+                                position: LogicalPosition::new(0.0, TITLEBAR_HEIGHT).into(),
+                                size: LogicalSize::new(
+                                    logical.width.max(100.0),
+                                    (logical.height - TITLEBAR_HEIGHT).max(100.0),
+                                )
+                                .into(),
+                            });
+                        }
+                    }
+                    let is_max = win_resize.is_maximized().unwrap_or(false);
+                    let _ = win_resize.emit("window-maximized-changed", is_max);
+                }
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    // Destrói explicitamente a webview filha para liberar imediatamente toda a RAM da instância
+                    if let Some(child) = win_resize.get_webview(&wv_label_resize) {
+                        let _ = child.close();
+                    }
+                }
+                _ => {}
+            }
+        });
+
+        Ok(target_account)
+    })
+    .await
+    .map_err(|e| format!("{:?}", e))?
+}
+
 const APP_SHORTCUTS: &[&str] = &[
     "CmdOrControl+1",
     "CmdOrControl+2",
@@ -1677,23 +2107,26 @@ pub fn run() {
                     return;
                 }
                 let text = shortcut.to_string().to_lowercase();
-                if text.contains('1') {
-                    switch_account_internal(app, 1);
-                } else if text.contains('2') {
-                    switch_account_internal(app, 2);
-                } else if text.contains('3') {
-                    switch_account_internal(app, 3);
-                } else if text.contains('4') {
-                    switch_account_internal(app, 4);
-                } else if text.contains('g') {
-                    toggle_grid_internal(app);
-                } else if text.contains('r') {
-                    reload_active_internal(app);
-                } else if text.contains('b') {
-                    toggle_sidebar_internal(app);
-                } else if text.contains('t') {
-                    toggle_twitch_internal(app);
-                }
+                let app_handle = app.clone();
+                std::thread::spawn(move || {
+                    if text.contains('1') {
+                        switch_account_internal(&app_handle, 1);
+                    } else if text.contains('2') {
+                        switch_account_internal(&app_handle, 2);
+                    } else if text.contains('3') {
+                        switch_account_internal(&app_handle, 3);
+                    } else if text.contains('4') {
+                        switch_account_internal(&app_handle, 4);
+                    } else if text.contains('g') {
+                        toggle_grid_internal(&app_handle);
+                    } else if text.contains('r') {
+                        reload_active_internal(&app_handle);
+                    } else if text.contains('b') {
+                        toggle_sidebar_internal(&app_handle);
+                    } else if text.contains('t') {
+                        toggle_twitch_internal(&app_handle);
+                    }
+                });
             }
         })
         .build();
@@ -1705,6 +2138,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             state: Mutex::new(LauncherState::default()),
+            view_lock: Mutex::new(()),
             pending_twitch_channel: Mutex::new(None),
             twitch_config: Mutex::new(TwitchConfig {
                 channels: Vec::new(),
@@ -1714,11 +2148,15 @@ pub fn run() {
                 paused_all: false,
                 tab_muted: true,
             }),
+            topidle_urls: Mutex::new(std::collections::HashMap::new()),
+            next_instance_id: Mutex::new(NUM_ACCOUNTS + 1),
         })
         .invoke_handler(tauri::generate_handler![
             init_game_views,
             switch_account,
+            close_account,
             toggle_grid,
+            set_grid_zoom,
             toggle_mute,
             toggle_twitch,
             toggle_sidebar,
@@ -1729,7 +2167,16 @@ pub fn run() {
             sync_twitch_streams,
             reload_twitch_stream,
             open_twitch_login,
-            set_twitch_tab_mute
+            set_twitch_tab_mute,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close,
+            window_toggle_pin,
+            open_topidle_vote,
+            open_instance_window,
+            reload_instance_game,
+            mute_instance_game
         ])
         .setup(|app| {
             log_debug("[PokeBox] Setup iniciado");
@@ -1741,11 +2188,11 @@ pub fn run() {
             ensure_dir_permissions(&ui_profile);
 
             log_debug(&format!("[PokeBox] Criando WebviewWindow principal em {:?}", ui_profile));
-            let app_handle_main_win = app.handle().clone();
             let mut webview_win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("PokeBox 4")
                 .inner_size(1280.0, 800.0)
-                .min_inner_size(960.0, 600.0);
+                .min_inner_size(960.0, 600.0)
+                .decorations(false);
 
             #[cfg(target_os = "windows")]
             {
@@ -1796,6 +2243,8 @@ pub fn run() {
                         let app_state = app_handle_clone.state::<AppState>();
                         let current_state = app_state.state.lock().unwrap().clone();
                         apply_layout(&win_clone, &current_state);
+                        let is_max = win_clone.is_maximized().unwrap_or(false);
+                        let _ = win_clone.emit("window-maximized-changed", is_max);
                     }
                     tauri::WindowEvent::Focused(focused) => {
                         let gs = app_handle_clone.global_shortcut();
