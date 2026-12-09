@@ -26,7 +26,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
   background-color: var(--bg-sidebar);
   color: var(--text-primary);
-  width: 68px;
+  width: 54px;
   height: 100vh;
   overflow: hidden;
   margin: 0;
@@ -34,16 +34,71 @@ body {
 
 /* Sidebar Container */
 .sidebar {
-  width: 68px;
+  width: 54px;
   height: 100vh;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 12px 0 10px 0;
+  padding: 8px 0 8px 0;
   box-shadow: 2px 0 12px rgba(0, 0, 0, 0.35);
   position: relative;
+}
+
+/* Collapse / Expand Button */
+.collapse-btn {
+  width: 36px;
+  height: 22px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text-dim);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+  transition: all 0.2s ease;
+  outline: none;
+}
+
+.collapse-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.collapse-icon {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.2s ease;
+}
+
+body.sidebar-collapsed,
+body.sidebar-collapsed .sidebar {
+  width: 20px;
+  padding: 0;
+}
+
+body.sidebar-collapsed .brand,
+body.sidebar-collapsed .account-list,
+body.sidebar-collapsed .divider,
+body.sidebar-collapsed .controls-list,
+body.sidebar-collapsed .footer {
+  display: none;
+}
+
+body.sidebar-collapsed .collapse-btn {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border-radius: 0;
+  color: var(--text-muted);
+}
+
+body.sidebar-collapsed .collapse-icon {
+  transform: rotate(180deg);
 }
 
 /* Pokéball Brand Icon */
@@ -51,13 +106,13 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   cursor: default;
 }
 
 .pokeball-icon {
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   border: 2px solid #ff4757;
   position: relative;
@@ -116,17 +171,17 @@ body {
 .account-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   align-items: center;
 }
 
 .account-btn {
-  width: 48px;
-  height: 48px;
+  width: 38px;
+  height: 34px;
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 9px;
   color: var(--text-muted);
   cursor: pointer;
   display: flex;
@@ -134,7 +189,7 @@ body {
   justify-content: center;
   position: relative;
   font-weight: 700;
-  font-size: 15px;
+  font-size: 13px;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   outline: none;
 }
@@ -181,8 +236,8 @@ body.is-grid .account-btn {
 /* Status Online Dot */
 .status-dot {
   position: absolute;
-  bottom: 4px;
-  right: 4px;
+  bottom: 3px;
+  right: 3px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -192,27 +247,27 @@ body.is-grid .account-btn {
 
 /* Divider */
 .divider {
-  width: 38px;
+  width: 30px;
   height: 1px;
   background: var(--border);
-  margin: 12px 0;
+  margin: 8px 0;
 }
 
 /* Controls List */
 .controls-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   align-items: center;
 }
 
 .tool-btn {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 34px;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: 9px;
   color: var(--text-muted);
   cursor: pointer;
   display: flex;
@@ -231,8 +286,8 @@ body.is-grid .account-btn {
 }
 
 .tool-btn .icon {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
   transition: transform 0.2s ease;
 }
 
@@ -271,7 +326,65 @@ body.is-grid .account-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 6px;
   padding-bottom: 4px;
+  width: 100%;
+}
+
+/* Mini PC Monitor (CPU / RAM) */
+.sys-monitor {
+  width: 42px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 4px;
+  display: flex;
+  flex-direction: column;
+  cursor: default;
+}
+
+.sys-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1.1;
+  margin-bottom: 2px;
+}
+
+.sys-lbl {
+  color: var(--text-dim);
+  letter-spacing: 0.2px;
+}
+
+.sys-val {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sys-bar-bg {
+  width: 100%;
+  height: 3px;
+  background: #0f1015;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.sys-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--success);
+  border-radius: 2px;
+  transition: width 0.4s ease, background-color 0.3s ease;
+}
+
+.sys-bar-fill.warn {
+  background: #f59e0b;
+}
+
+.sys-bar-fill.crit {
+  background: var(--danger);
 }
 
 .idle-shield {

@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PokeBox 4 - Multi-Twitch</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0f1015;
+      --bar: #161822;
+      --card: #1c1f2e;
+      --border: #262a3e;
+      --accent: #9146ff;
+      --accent-hover: #a970ff;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --danger: #ef4444;
+      --success: #10b981;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      height: 46px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      flex-shrink: 0;
+    }
+    .title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      font-size: 13px;
+      color: #fff;
+      margin-right: 4px;
+    }
+    .title svg { width: 18px; height: 18px; color: var(--accent); }
+    .add-form {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      max-width: 360px;
+    }
+    .add-form input {
+      flex: 1;
+      height: 30px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 0 10px;
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .add-form input:focus { border-color: var(--accent); }
+    .btn {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #262a3e; color: #fff; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn.active-eco {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: var(--success);
+      color: var(--success);
+    }
+    .btn.paused {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: var(--danger);
+      color: #fca5a5;
+    }
+    .spacer { flex: 1; }
+    .count-badge {
+      font-size: 11.5px;
+      color: var(--muted);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+    .grid {
+      flex: 1;
+      display: grid;
+      gap: 6px;
+      padding: 6px;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .stream-card {
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-height: 0;
+      min-width: 0;
+    }
+    .stream-header {
+      height: 26px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .stream-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dot-live {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+    .stream-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .icon-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .icon-btn:hover { background: var(--card); color: #fff; }
+    .icon-btn.active-chat {
+      background: rgba(145, 70, 255, 0.25);
+      color: #c4b5fd;
+    }
+    .icon-btn.del:hover { background: rgba(239, 68, 68, 0.25); color: #fca5a5; }
+    .stream-frame-wrap {
+      flex: 1;
+      position: relative;
+      background: #090a0f;
+      min-height: 0;
+    }
+    .stream-frame-wrap iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+    }
+    .paused-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 12px;
+      background: #0b0c12;
+    }
+    .empty-state {
+      grid-column: 1 / -1;
+      grid-row: 1 / -1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      color: var(--muted);
+      text-align: center;
+      padding: 24px;
+    }
+    .empty-state h2 { color: #fff; font-size: 16px; }
+    .empty-state p { font-size: 12.5px; max-width: 420px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="title">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 2H3v16h5v4l4-4h5l4-4V2z"></path>
+        <line x1="11" y1="7" x2="11" y2="11"></line>
+        <line x1="16" y1="7" x2="16" y2="11"></line>
+      </svg>
+      <span>Multi-Twitch</span>
+    </div>
+
+    <form class="add-form" id="add-form">
+      <input type="text" id="channel-input" placeholder="Canal ou link (ex: gaules ou twitch.tv/gaules)" autocomplete="off">
+      <button type="submit" class="btn btn-primary">+ Adicionar</button>
+    </form>
+
+    <button type="button" class="btn active-eco" id="btn-eco" title="Limita o player para 160p para economizar RAM e banda">
+      Eco 160p: ON
+    </button>
+
+    <button type="button" class="btn paused" id="btn-tab-mute" title="Muta o áudio apenas no navegador do app (as lives continuam desmutadas para você ganhar pontos)">
+      🔇 Aba Mutada
+    </button>
+
+    <button type="button" class="btn" id="btn-pause-all" title="Descarrega os players mantendo sua lista salva (libera toda a RAM de vídeo)">
+      Pausar Tudo
+    </button>
+
+    <button type="button" class="btn" id="btn-twitch-login" title="Entrar ou gerenciar sua conta da Twitch no aplicativo">
+      🔑 Conta Twitch
+    </button>
+
+    <div class="spacer"></div>
+    <span class="count-badge" id="count-badge">0 lives</span>
+  </header>
+
+  <main class="grid" id="grid"></main>
+
+  <script>
+    (function() {
+      const STORAGE_KEY = 'pokebox_twitch_channels';
+      const CHATS_KEY = 'pokebox_twitch_chats';
+      const ECO_KEY = 'pokebox_twitch_eco';
+      const TAB_MUTE_KEY = 'pokebox_twitch_tab_mute';
+
+      let channels = [];
+      let chatChannels = [];
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+        if (Array.isArray(saved)) channels = saved;
+        const savedChats = JSON.parse(localStorage.getItem(CHATS_KEY) || '[]');
+        if (Array.isArray(savedChats)) chatChannels = savedChats;
+      } catch(e) {}
+
+      let ecoMode = localStorage.getItem(ECO_KEY) !== 'false';
+      let tabMuted = localStorage.getItem(TAB_MUTE_KEY) !== 'false';
+      let pausedAll = false;
+      let maximizedChannel = null;
+
+      const grid = document.getElementById('grid');
+      const form = document.getElementById('add-form');
+      const input = document.getElementById('channel-input');
+      const btnEco = document.getElementById('btn-eco');
+      const btnTabMute = document.getElementById('btn-tab-mute');
+      const btnPauseAll = document.getElementById('btn-pause-all');
+      const btnTwitchLogin = document.getElementById('btn-twitch-login');
+      const countBadge = document.getElementById('count-badge');
+
+      function save() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(channels));
+          localStorage.setItem(CHATS_KEY, JSON.stringify(chatChannels));
+          localStorage.setItem(ECO_KEY, String(ecoMode));
+          localStorage.setItem(TAB_MUTE_KEY, String(tabMuted));
+        } catch(e) {}
+      }
+
+      function extractChannel(raw) {
+        let v = (raw || '').trim().toLowerCase();
+        if (!v) return '';
+        v = v.replace(/^https?:\/\/(www\.|m\.)?twitch\.tv\//, '');
+        v = v.split(/[/?#]/)[0];
+        return v.replace(/[^a-z0-9_]/g, '');
+      }
+
+      function buildPlayerUrl(channel) {
+        const host = location.hostname || 'tauri.localhost';
+        const params = new URLSearchParams({
+          channel: channel,
+          parent: host,
+          muted: 'true',
+          autoplay: 'true'
+        });
+        if (host !== 'localhost') {
+          params.append('parent', 'localhost');
+        }
+        if (ecoMode) {
+          params.set('quality', '160p30');
+        }
+        return 'https://player.twitch.tv/?' + params.toString();
+      }
+
+      function updateGridLayout(count) {
+        if (count <= 1) {
+          grid.style.gridTemplateColumns = '1fr';
+          grid.style.gridTemplateRows = '1fr';
+        } else if (count === 2) {
+          grid.style.gridTemplateColumns = 'repeat(2, 1fr)';
+          grid.style.gridTemplateRows = '1fr';
+        } else if (count <= 4) {
+          grid.style.gridTemplateColumns = 'repeat(2, 1fr)';
+          grid.style.gridTemplateRows = 'repeat(2, 1fr)';
+        } else if (count <= 6) {
+          grid.style.gridTemplateColumns = 'repeat(3, 1fr)';
+          grid.style.gridTemplateRows = 'repeat(2, 1fr)';
+        } else {
+          const cols = Math.ceil(Math.sqrt(count));
+          const rows = Math.ceil(count / cols);
+          grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+          grid.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
+        }
+      }
+
+      function render() {
+        countBadge.textContent = channels.length === 1 ? '1 live' : `${channels.length} lives`;
+        btnEco.textContent = ecoMode ? 'Eco 160p: ON' : 'Qualidade: Auto';
+        btnEco.classList.toggle('active-eco', ecoMode);
+        if (btnTabMute) {
+          btnTabMute.textContent = tabMuted ? '🔇 Aba Mutada' : '🔊 Som da Aba';
+          btnTabMute.classList.toggle('paused', tabMuted);
+          btnTabMute.classList.toggle('active-eco', !tabMuted);
+        }
+        btnPauseAll.textContent = pausedAll ? 'Retomar Tudo' : 'Pausar Tudo';
+        btnPauseAll.classList.toggle('paused', pausedAll);
+
+        if (maximizedChannel && !channels.includes(maximizedChannel)) {
+          maximizedChannel = null;
+        }
+        const visibleList = maximizedChannel ? [maximizedChannel] : channels;
+        updateGridLayout(visibleList.length);
+
+        if (channels.length === 0) {
+          grid.innerHTML = `
+            <div class="empty-state">
+              <h2>Nenhuma live adicionada</h2>
+              <p>Digite o nome de um canal da Twitch acima (ex: <b>gaules</b>) para assistir várias lives ao tempo todo usando o player leve (sem chat e em modo Eco 160p para economizar memória).</p>
+            </div>
+          `;
+          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            window.__TAURI__.core.invoke('sync_twitch_streams', {
+              channels: [],
+              chatChannels: [],
+              maximizedChannel: null,
+              ecoMode: ecoMode,
+              pausedAll: pausedAll,
+              tabMuted: tabMuted
+            }).catch(() => {});
+          }
+          return;
+        }
+
+        grid.innerHTML = '';
+        visibleList.forEach((ch) => {
+          const idx = channels.indexOf(ch);
+          const card = document.createElement('div');
+          card.className = 'stream-card';
+
+          const header = document.createElement('div');
+          header.className = 'stream-header';
+
+          const nameEl = document.createElement('div');
+          nameEl.className = 'stream-name';
+          nameEl.innerHTML = `<span class="dot-live"></span><span>${ch}</span>`;
+
+          const actions = document.createElement('div');
+          actions.className = 'stream-actions';
+
+          const isMax = maximizedChannel === ch;
+          const maxBtn = document.createElement('button');
+          maxBtn.className = 'icon-btn' + (isMax ? ' active-chat' : '');
+          maxBtn.title = isMax ? 'Voltar para a grade' : 'Maximizar live';
+          maxBtn.textContent = isMax ? '🗗' : '⛶';
+          maxBtn.onclick = () => {
+            maximizedChannel = isMax ? null : ch;
+            render();
+          };
+
+          const hasChat = chatChannels.includes(ch);
+          const chatBtn = document.createElement('button');
+          chatBtn.className = 'icon-btn' + (hasChat ? ' active-chat' : '');
+          chatBtn.title = hasChat ? 'Fechar Chat e Pontos' : 'Abrir Chat e Pontos';
+          chatBtn.textContent = '💬 Chat';
+          chatBtn.onclick = () => {
+            if (chatChannels.includes(ch)) {
+              chatChannels = chatChannels.filter(c => c !== ch);
+            } else {
+              chatChannels.push(ch);
+            }
+            save();
+            render();
+          };
+
+          const reloadBtn = document.createElement('button');
+          reloadBtn.className = 'icon-btn';
+          reloadBtn.title = 'Recarregar live';
+          reloadBtn.textContent = '↻';
+          reloadBtn.onclick = () => {
+            if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+              window.__TAURI__.core.invoke('reload_twitch_stream', { index: idx });
+            }
+          };
+
+          const delBtn = document.createElement('button');
+          delBtn.className = 'icon-btn del';
+          delBtn.title = 'Remover live';
+          delBtn.textContent = '✕';
+          delBtn.onclick = () => {
+            channels = channels.filter(c => c !== ch);
+            chatChannels = chatChannels.filter(c => c !== ch);
+            if (maximizedChannel === ch) maximizedChannel = null;
+            save();
+            render();
+          };
+
+          actions.appendChild(maxBtn);
+          actions.appendChild(chatBtn);
+          actions.appendChild(reloadBtn);
+          actions.appendChild(delBtn);
+          header.appendChild(nameEl);
+          header.appendChild(actions);
+
+          const wrap = document.createElement('div');
+          wrap.className = 'stream-frame-wrap';
+
+          if (pausedAll) {
+            wrap.innerHTML = `<div class="paused-overlay"><span>Live pausada (memória liberada)</span></div>`;
+          } else {
+            wrap.innerHTML = `<div class="paused-overlay"><span>Carregando player da Twitch...</span></div>`;
+          }
+
+          card.appendChild(header);
+          card.appendChild(wrap);
+          grid.appendChild(card);
+        });
+
+        if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+          window.__TAURI__.core.invoke('sync_twitch_streams', {
+            channels: channels,
+            chatChannels: chatChannels,
+            maximizedChannel: maximizedChannel,
+            ecoMode: ecoMode,
+            pausedAll: pausedAll,
+            tabMuted: tabMuted
+          }).catch(() => {});
+        }
+      }
+
+      function addChannel(raw) {
+        const ch = extractChannel(raw);
+        if (!ch) return;
+        if (!channels.includes(ch)) {
+          channels.push(ch);
+        }
+        pausedAll = false;
+        save();
+        render();
+      }
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        addChannel(input.value);
+        input.value = '';
+      });
+
+      btnEco.addEventListener('click', () => {
+        ecoMode = !ecoMode;
+        save();
+        render();
+      });
+
+      if (btnTabMute) {
+        btnTabMute.addEventListener('click', () => {
+          tabMuted = !tabMuted;
+          save();
+          btnTabMute.textContent = tabMuted ? '🔇 Aba Mutada' : '🔊 Som da Aba';
+          btnTabMute.classList.toggle('paused', tabMuted);
+          btnTabMute.classList.toggle('active-eco', !tabMuted);
+          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            window.__TAURI__.core.invoke('set_twitch_tab_mute', { muted: tabMuted }).catch(() => {});
+          }
+        });
+      }
+
+      btnPauseAll.addEventListener('click', () => {
+        pausedAll = !pausedAll;
+        render();
+      });
+
+      if (btnTwitchLogin) {
+        btnTwitchLogin.addEventListener('click', () => {
+          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            window.__TAURI__.core.invoke('open_twitch_login').catch(() => {});
+          }
+        });
+      }
+
+      async function initTauriTwitchBridge() {
+        if (!window.__TAURI__) return;
+        try {
+          if (window.__TAURI__.event && window.__TAURI__.event.listen) {
+            await window.__TAURI__.event.listen('twitch-add-channel', (ev) => {
+              if (ev && ev.payload) {
+                addChannel(ev.payload);
+              }
+            });
+          }
+          if (window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            const pending = await window.__TAURI__.core.invoke('consume_pending_twitch_channel');
+            if (pending) {
+              addChannel(pending);
+            }
+          }
+        } catch(e) {}
+      }
+
+      render();
+      initTauriTwitchBridge();
+    })();
+  </script>
+</body>
+</html>
