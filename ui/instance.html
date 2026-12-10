@@ -45,14 +45,14 @@
 
     <!-- Lado Direito: Voto TopIdle + Utilidades + Controles de Janela -->
     <div class="titlebar-right">
-      <button class="tb-vote-btn ready" id="btn-vote" title="Votar no TopIdle por esta conta · Botão direito: resetar timer">
+      <button class="tb-vote-btn waiting" id="btn-vote" title="Entre na conta do PokeAFK para sincronizar automaticamente o voto do TopIdle">
         <span class="tb-vote-coin">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9"></circle>
             <path d="M14.5 9.5a3 3 0 1 0 0 5"></path>
           </svg>
         </span>
-        <span class="tb-vote-text" id="tb-vote-text">Votar agora</span>
+        <span class="tb-vote-text" id="tb-vote-text">Aguardando login</span>
       </button>
 
       <div class="tb-sep"></div>
@@ -121,8 +121,6 @@
   <script>
     (function() {
       'use strict';
-      const VOTE_STORAGE_KEY = 'pokebox_topidle_cooldowns_v1';
-      const VOTE_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 
       const params = new URLSearchParams(window.location.search);
       const account = Math.max(1, parseInt(params.get('account') || '1', 10) || 1);
@@ -147,6 +145,7 @@
       instTitle.textContent = `Conta ${account}`;
 
       let isMuted = false;
+      let currentVoteStatus = null;
 
       async function invokeTauri(cmd, args = {}) {
         if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
@@ -158,53 +157,40 @@
         }
       }
 
-      function loadCooldowns() {
-        try {
-          const raw = localStorage.getItem(VOTE_STORAGE_KEY);
-          return raw ? JSON.parse(raw) : {};
-        } catch {
-          return {};
-        }
-      }
-
-      function saveCooldowns(map) {
-        try {
-          localStorage.setItem(VOTE_STORAGE_KEY, JSON.stringify(map));
-        } catch {}
-      }
-
-      function formatRemaining(ms) {
-        const totalMinutes = Math.ceil(ms / 60000);
-        if (totalMinutes <= 1) return 'Voto em 1 min';
-        const hours = Math.floor(totalMinutes / 60);
-        const mins = totalMinutes % 60;
-        if (hours >= 1 && mins === 0) return `Voto em ${hours} h`;
-        if (hours >= 1) return `Voto em ${hours} h ${mins}m`;
-        return `Voto em ${mins} min`;
-      }
-
       function renderVoteButton() {
-        const map = loadCooldowns();
-        const until = Number(map[String(account)] || 0);
-        const remaining = until - Date.now();
+        const vs = currentVoteStatus;
+        btnVote.classList.remove('ready', 'active', 'waiting');
 
-        if (remaining > 0) {
-          btnVote.classList.remove('ready');
-          tbVoteText.textContent = formatRemaining(remaining);
-          const nextDate = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          btnVote.title = `Conta ${account}: próximo voto às ${nextDate} · Clique para abrir TopIdle · Botão direito: resetar timer`;
-        } else {
+        if (!vs || !vs.logged_in) {
+          document.title = `Conta ${account}`;
+          instTitle.textContent = `Conta ${account}`;
+          btnVote.classList.add('waiting');
+          tbVoteText.textContent = 'Aguardando login';
+          btnVote.title = `Conta ${account}: entre na sua conta do PokeAFK para sincronizar automaticamente o voto do TopIdle`;
+          return;
+        }
+
+        const label = vs.trainer_name ? `Conta ${account} · ${vs.trainer_name}` : `Conta ${account}`;
+        const who = vs.trainer_name || `Conta ${account}`;
+        document.title = label;
+        instTitle.textContent = label;
+
+        if (vs.active) {
+          btnVote.classList.add('active');
+          tbVoteText.textContent = vs.time_text ? `Voto ativo · ${vs.time_text}` : 'Voto ativo';
+          const detail = vs.raw_text || '+5% de XP ativo';
+          const renewHint = vs.ready ? ' · Renovação já disponível no TopIdle!' : '';
+          btnVote.title = `${who} · ${detail}${renewHint} · Sincronizado com PokeAFK (botão direito: atualizar)`;
+        } else if (vs.ready) {
           btnVote.classList.add('ready');
           tbVoteText.textContent = 'Votar agora';
-          btnVote.title = `Conta ${account}: voto disponível! Clique para votar no TopIdle`;
+          const detail = vs.raw_text || 'Vote e ganhe +5% de XP por 12 horas';
+          btnVote.title = `${who} · ${detail} · Clique para votar no TopIdle já preenchido para ${who}`;
+        } else {
+          tbVoteText.textContent = vs.time_text ? `Voto em ${vs.time_text}` : 'Em cooldown';
+          const detail = vs.raw_text || 'Aguardando próximo voto no TopIdle';
+          btnVote.title = `${who} · ${detail} · Sincronizado com PokeAFK (botão direito: atualizar)`;
         }
-      }
-
-      function setCooldown() {
-        const map = loadCooldowns();
-        map[String(account)] = Date.now() + VOTE_COOLDOWN_MS;
-        saveCooldowns(map);
-        renderVoteButton();
       }
 
       function updateMaxIcon(isMax) {
@@ -213,16 +199,14 @@
       }
 
       btnVote.addEventListener('click', () => {
-        invokeTauri('open_topidle_vote', { account, customUrl: null });
-        setCooldown();
+        const customUrl = (currentVoteStatus && currentVoteStatus.vote_url) ? currentVoteStatus.vote_url : null;
+        invokeTauri('open_topidle_vote', { account, customUrl });
+        setTimeout(() => invokeTauri('refresh_vote_status', { account }), 3000);
       });
 
       btnVote.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        const map = loadCooldowns();
-        delete map[String(account)];
-        saveCooldowns(map);
-        renderVoteButton();
+        invokeTauri('refresh_vote_status', { account });
       });
 
       btnNewInst.addEventListener('click', () => {
@@ -267,38 +251,42 @@
         }
       });
 
-      window.addEventListener('storage', (e) => {
-        if (e.key === VOTE_STORAGE_KEY) renderVoteButton();
-      });
-
       const cleanupFns = [];
-      let voteTimerId = null;
 
       async function initEvents() {
         if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
           const u1 = await window.__TAURI__.event.listen('window-maximized-changed', (ev) => {
             updateMaxIcon(!!ev.payload);
           });
-          const u2 = await window.__TAURI__.event.listen('topidle-opened', (ev) => {
+          const u2 = await window.__TAURI__.event.listen('vote-status-changed', (ev) => {
             if (ev.payload && ev.payload.account === account) {
-              setCooldown();
+              currentVoteStatus = ev.payload;
+              renderVoteButton();
             }
           });
           cleanupFns.push(u1, u2);
         }
         const isMax = await invokeTauri('window_is_maximized');
         if (typeof isMax === 'boolean') updateMaxIcon(isMax);
+
+        const statuses = await invokeTauri('get_vote_statuses');
+        if (Array.isArray(statuses)) {
+          const mine = statuses.find((s) => s && s.account === account);
+          if (mine) {
+            currentVoteStatus = mine;
+            renderVoteButton();
+          }
+        }
+        invokeTauri('refresh_vote_status', { account });
       }
 
       window.addEventListener('beforeunload', () => {
-        if (voteTimerId) clearInterval(voteTimerId);
         cleanupFns.forEach((fn) => {
           try { if (typeof fn === 'function') fn(); } catch {}
         });
       });
 
       renderVoteButton();
-      voteTimerId = setInterval(renderVoteButton, 30000);
       setTimeout(initEvents, 300);
     })();
   </script>

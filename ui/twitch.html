@@ -47,25 +47,6 @@
       margin-right: 4px;
     }
     .title svg { width: 18px; height: 18px; color: var(--accent); }
-    .add-form {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex: 1;
-      max-width: 360px;
-    }
-    .add-form input {
-      flex: 1;
-      height: 30px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 0 10px;
-      color: var(--text);
-      font-size: 12.5px;
-      outline: none;
-    }
-    .add-form input:focus { border-color: var(--accent); }
     .btn {
       height: 30px;
       padding: 0 11px;
@@ -83,12 +64,6 @@
       white-space: nowrap;
     }
     .btn:hover { background: #262a3e; color: #fff; }
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-    }
-    .btn-primary:hover { background: var(--accent-hover); }
     .btn.active-eco {
       background: rgba(16, 185, 129, 0.16);
       border-color: var(--success);
@@ -226,13 +201,12 @@
       <span>Multi-Twitch</span>
     </div>
 
-    <form class="add-form" id="add-form">
-      <input type="text" id="channel-input" placeholder="Canal ou link (ex: gaules ou twitch.tv/gaules)" autocomplete="off">
-      <button type="submit" class="btn btn-primary">+ Adicionar</button>
-    </form>
-
     <button type="button" class="btn active-eco" id="btn-eco" title="Limita o player para 160p para economizar RAM e banda">
       Eco 160p: ON
+    </button>
+
+    <button type="button" class="btn active-eco" id="btn-auto-claim" title="Coleta automaticamente o baú de pontos de canal nos chats abertos da Twitch (mesmo em segundo plano)">
+      🎁 Auto-Baú: ON
     </button>
 
     <button type="button" class="btn paused" id="btn-tab-mute" title="Muta o áudio apenas no navegador do app (as lives continuam desmutadas para você ganhar pontos)">
@@ -259,6 +233,7 @@
       const CHATS_KEY = 'pokebox_twitch_chats';
       const ECO_KEY = 'pokebox_twitch_eco';
       const TAB_MUTE_KEY = 'pokebox_twitch_tab_mute';
+      const AUTO_CLAIM_KEY = 'pokebox_twitch_auto_claim';
 
       let channels = [];
       let chatChannels = [];
@@ -271,13 +246,14 @@
 
       let ecoMode = localStorage.getItem(ECO_KEY) !== 'false';
       let tabMuted = localStorage.getItem(TAB_MUTE_KEY) !== 'false';
+      let autoClaim = localStorage.getItem(AUTO_CLAIM_KEY) !== 'false';
+      let claimedCount = 0;
       let pausedAll = false;
       let maximizedChannel = null;
 
       const grid = document.getElementById('grid');
-      const form = document.getElementById('add-form');
-      const input = document.getElementById('channel-input');
       const btnEco = document.getElementById('btn-eco');
+      const btnAutoClaim = document.getElementById('btn-auto-claim');
       const btnTabMute = document.getElementById('btn-tab-mute');
       const btnPauseAll = document.getElementById('btn-pause-all');
       const btnTwitchLogin = document.getElementById('btn-twitch-login');
@@ -289,7 +265,15 @@
           localStorage.setItem(CHATS_KEY, JSON.stringify(chatChannels));
           localStorage.setItem(ECO_KEY, String(ecoMode));
           localStorage.setItem(TAB_MUTE_KEY, String(tabMuted));
+          localStorage.setItem(AUTO_CLAIM_KEY, String(autoClaim));
         } catch(e) {}
+      }
+
+      function renderAutoClaimBtn() {
+        if (!btnAutoClaim) return;
+        const suffix = claimedCount > 0 ? ` (${claimedCount})` : '';
+        btnAutoClaim.textContent = autoClaim ? `🎁 Auto-Baú: ON${suffix}` : `🎁 Auto-Baú: OFF`;
+        btnAutoClaim.classList.toggle('active-eco', autoClaim);
       }
 
       function extractChannel(raw) {
@@ -342,6 +326,7 @@
         countBadge.textContent = channels.length === 1 ? '1 live' : `${channels.length} lives`;
         btnEco.textContent = ecoMode ? 'Eco 160p: ON' : 'Qualidade: Auto';
         btnEco.classList.toggle('active-eco', ecoMode);
+        renderAutoClaimBtn();
         if (btnTabMute) {
           btnTabMute.textContent = tabMuted ? '🔇 Aba Mutada' : '🔊 Som da Aba';
           btnTabMute.classList.toggle('paused', tabMuted);
@@ -359,8 +344,8 @@
         if (channels.length === 0) {
           grid.innerHTML = `
             <div class="empty-state">
-              <h2>Nenhuma live adicionada</h2>
-              <p>Digite o nome de um canal da Twitch acima (ex: <b>gaules</b>) para assistir várias lives ao tempo todo usando o player leve (sem chat e em modo Eco 160p para economizar memória).</p>
+              <h2>Nenhuma live aberta</h2>
+              <p>Clique em qualquer live dentro do PokeAFK para abri-la automaticamente aqui (modo Eco 160p, aba mutada e coleta automática de baús nos chats abertos).</p>
             </div>
           `;
           if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
@@ -483,17 +468,22 @@
         render();
       }
 
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        addChannel(input.value);
-        input.value = '';
-      });
-
       btnEco.addEventListener('click', () => {
         ecoMode = !ecoMode;
         save();
         render();
       });
+
+      if (btnAutoClaim) {
+        btnAutoClaim.addEventListener('click', () => {
+          autoClaim = !autoClaim;
+          save();
+          renderAutoClaimBtn();
+          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            window.__TAURI__.core.invoke('set_twitch_auto_claim', { enabled: autoClaim }).catch(() => {});
+          }
+        });
+      }
 
       if (btnTabMute) {
         btnTabMute.addEventListener('click', () => {
@@ -522,6 +512,7 @@
       }
 
       let unlistenTwitchAdd = null;
+      let unlistenBonusClaimed = null;
 
       async function initTauriTwitchBridge() {
         if (!window.__TAURI__) return;
@@ -532,8 +523,20 @@
                 addChannel(ev.payload);
               }
             });
+            unlistenBonusClaimed = await window.__TAURI__.event.listen('twitch-bonus-claimed', (ev) => {
+              if (ev && ev.payload && typeof ev.payload.total === 'number') {
+                claimedCount = ev.payload.total;
+                renderAutoClaimBtn();
+              }
+            });
           }
           if (window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            window.__TAURI__.core.invoke('set_twitch_auto_claim', { enabled: autoClaim }).catch(() => {});
+            const total = await window.__TAURI__.core.invoke('get_twitch_claimed_count');
+            if (typeof total === 'number') {
+              claimedCount = total;
+              renderAutoClaimBtn();
+            }
             const pending = await window.__TAURI__.core.invoke('consume_pending_twitch_channel');
             if (pending) {
               addChannel(pending);
@@ -544,6 +547,7 @@
 
       window.addEventListener('beforeunload', () => {
         try { if (typeof unlistenTwitchAdd === 'function') unlistenTwitchAdd(); } catch(e) {}
+        try { if (typeof unlistenBonusClaimed === 'function') unlistenBonusClaimed(); } catch(e) {}
       });
 
       render();

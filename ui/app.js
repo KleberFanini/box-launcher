@@ -1,10 +1,8 @@
-// PokeBox 4 UI Controller — Custom Titlebar + Grid Desktop Zoom + Baixo Consumo de RAM
+// PokeBox 4 UI Controller — Barra Individual por Conta (C1–C4) + Sincronização Real TopIdle + Sidebar
 (function() {
   'use strict';
 
-  const VOTE_STORAGE_KEY = 'pokebox_topidle_cooldowns_v1';
-  const VOTE_COOLDOWN_MS = 12 * 60 * 60 * 1000; // 12 horas por conta
-  const GRID_ZOOM_STORAGE_KEY = 'pokebox_grid_zoom_v1';
+  const NUM_ACCOUNTS = 4;
 
   const isMac = (typeof navigator !== 'undefined') &&
     (navigator.platform?.toUpperCase().includes('MAC') ||
@@ -14,7 +12,7 @@
     document.body.classList.add('is-mac');
   }
 
-  // DOM Elements — Sidebar
+  // DOM Elements — Sidebar & Stage
   const accountButtons = document.querySelectorAll('.account-btn');
   const btnCollapse = document.getElementById('btn-collapse');
   const btnGrid = document.getElementById('btn-grid');
@@ -23,28 +21,7 @@
   const btnMute = document.getElementById('btn-mute');
   const iconVolumeHigh = btnMute.querySelector('.icon-volume-high');
   const iconVolumeX = btnMute.querySelector('.icon-volume-x');
-
-  // DOM Elements — Custom Titlebar
-  const tbTitle = document.getElementById('tb-title');
-  const tbTabs = document.querySelectorAll('.tb-tab[data-account]');
-  const btnNewInstance = document.getElementById('btn-new-instance');
-  const titlebarDrag = document.getElementById('titlebar-drag');
-  const gridZoomCtrl = document.getElementById('grid-zoom-ctrl');
-  const btnZoomOut = document.getElementById('btn-zoom-out');
-  const btnZoomReset = document.getElementById('btn-zoom-reset');
-  const btnZoomIn = document.getElementById('btn-zoom-in');
-  const btnVote = document.getElementById('btn-vote');
-  const tbVoteText = document.getElementById('tb-vote-text');
-  const btnTitleLives = document.getElementById('btn-title-lives');
-  const tbLivesCount = document.getElementById('tb-lives-count');
-  const btnPopout = document.getElementById('btn-popout');
-  const btnPin = document.getElementById('btn-pin');
-  const btnTitleReload = document.getElementById('btn-title-reload');
-  const btnWinMin = document.getElementById('btn-win-min');
-  const btnWinMax = document.getElementById('btn-win-max');
-  const btnWinClose = document.getElementById('btn-win-close');
-  const iconMax = btnWinMax ? btnWinMax.querySelector('.icon-max') : null;
-  const iconRestore = btnWinMax ? btnWinMax.querySelector('.icon-restore') : null;
+  const stage = document.getElementById('stage');
 
   if (isMac) {
     document.querySelectorAll('[title]').forEach(el => {
@@ -52,7 +29,7 @@
     });
   }
 
-  // Registro de recursos para limpeza no beforeunload (evita vazamento de timers/listeners)
+  // Registro para limpeza de timers e listeners no beforeunload
   const cleanupCallbacks = [];
   const activeIntervals = [];
 
@@ -65,10 +42,8 @@
     sidebar_collapsed: false,
     always_on_top: false,
     twitch_live_count: 0,
-    grid_zoom: 0.65,
-    grid_zoom_auto: true,
-    effective_grid_zoom: 0.65,
-    loaded_accounts: [1, 2, 3, 4]
+    loaded_accounts: [1, 2, 3, 4],
+    muted_accounts: []
   };
 
   async function invokeTauri(cmd, args = {}) {
@@ -82,140 +57,260 @@
   }
 
   // =========================================================
-  // PERSISTÊNCIA DE ZOOM DO MODO GRADE 2x2 (DESKTOP FORÇADO)
+  // CONSTRÓI AS 4 JANELAS/PAINÉIS DE CONTA COM BARRA PRÓPRIA
   // =========================================================
-  function loadSavedGridZoom() {
-    try {
-      const raw = localStorage.getItem(GRID_ZOOM_STORAGE_KEY);
-      if (!raw) return { auto: true, zoom: 0.65 };
-      const parsed = JSON.parse(raw);
-      return {
-        auto: parsed.auto !== false,
-        zoom: typeof parsed.zoom === 'number' ? Math.max(0.5, Math.min(1.0, parsed.zoom)) : 0.65
+  const panelRefs = {};
+
+  function buildAccountPanels() {
+    if (!stage) return;
+    stage.innerHTML = '';
+
+    for (let acc = 1; acc <= NUM_ACCOUNTS; acc++) {
+      const panel = document.createElement('section');
+      panel.className = 'account-panel loaded' + (acc === 1 ? ' visible' : '');
+      panel.id = `panel-${acc}`;
+      panel.dataset.account = String(acc);
+
+      panel.innerHTML = `
+        <header class="panel-bar">
+          <div class="panel-left">
+            <div class="panel-icon">
+              <div class="panel-ball-top"></div>
+              <div class="panel-ball-center"></div>
+              <div class="panel-ball-bottom"></div>
+              <span class="panel-online-dot"></span>
+            </div>
+            <span class="panel-title">Conta ${acc}</span>
+            <span class="panel-trainer"></span>
+          </div>
+
+          <div class="panel-right">
+            <button class="panel-vote-btn waiting" data-action="vote" title="Entre na conta do PokeAFK para sincronizar automaticamente o voto do TopIdle">
+              <span class="panel-vote-coin">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M14.5 9.5a3 3 0 1 0 0 5"></path>
+                </svg>
+              </span>
+              <span class="panel-vote-text">Aguardando login</span>
+            </button>
+
+            <div class="panel-sep"></div>
+
+            <button class="panel-lives-btn" data-action="lives" title="Abrir aba Multi-Twitch (Ctrl+T)">
+              <span>Lives</span>
+              <span class="panel-lives-count">0</span>
+            </button>
+
+            <div class="panel-sep"></div>
+
+            <div class="panel-actions">
+              <button class="panel-icon-btn" data-action="mute" title="Mutar/Desmutar Conta ${acc}">
+                <svg class="ic-vol-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                </svg>
+                <svg class="ic-vol-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <line x1="23" y1="9" x2="17" y2="15"></line>
+                  <line x1="17" y1="9" x2="23" y2="15"></line>
+                </svg>
+              </button>
+
+              <button class="panel-icon-btn" data-action="reload" title="Recarregar Conta ${acc}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+                </svg>
+              </button>
+
+              <button class="panel-icon-btn" data-action="expand" title="Expandir Conta ${acc} / Alternar Grade 2x2">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <polyline points="9 21 3 21 3 15"></polyline>
+                  <line x1="21" y1="3" x2="14" y2="10"></line>
+                  <line x1="3" y1="21" x2="10" y2="14"></line>
+                </svg>
+              </button>
+
+              <button class="panel-icon-btn" data-action="popout" title="Abrir Conta ${acc} em janela separada">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <line x1="10" y1="14" x2="21" y2="3"></line>
+                </svg>
+              </button>
+
+              <button class="panel-icon-btn close-btn" data-action="close" title="Descarregar Conta ${acc} da memória RAM">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </header>
+        <div class="panel-body">
+          <span class="panel-status-msg">Carregando Conta ${acc}...</span>
+          <button class="panel-open-btn" data-action="reopen" style="display: none;">Abrir Conta ${acc}</button>
+        </div>
+      `;
+
+      const trainerEl = panel.querySelector('.panel-trainer');
+      const voteBtn = panel.querySelector('[data-action="vote"]');
+      const voteText = panel.querySelector('.panel-vote-text');
+      const livesBtn = panel.querySelector('[data-action="lives"]');
+      const livesCount = panel.querySelector('.panel-lives-count');
+      const muteBtn = panel.querySelector('[data-action="mute"]');
+      const icVolOn = muteBtn.querySelector('.ic-vol-on');
+      const icVolOff = muteBtn.querySelector('.ic-vol-off');
+      const reloadBtn = panel.querySelector('[data-action="reload"]');
+      const expandBtn = panel.querySelector('[data-action="expand"]');
+      const popoutBtn = panel.querySelector('[data-action="popout"]');
+      const closeBtn = panel.querySelector('[data-action="close"]');
+      const statusMsg = panel.querySelector('.panel-status-msg');
+      const reopenBtn = panel.querySelector('[data-action="reopen"]');
+
+      voteBtn.addEventListener('click', () => {
+        const vs = voteStatuses[acc];
+        const customUrl = (vs && vs.vote_url) ? vs.vote_url : null;
+        invokeTauri('open_topidle_vote', { account: acc, customUrl });
+        setTimeout(() => invokeTauri('refresh_vote_status', { account: acc }), 3000);
+      });
+
+      voteBtn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        invokeTauri('refresh_vote_status', { account: acc });
+      });
+
+      livesBtn.addEventListener('click', () => {
+        invokeTauri('toggle_twitch');
+        updateUI({ is_twitch: !state.is_twitch });
+      });
+
+      muteBtn.addEventListener('click', () => {
+        invokeTauri('toggle_account_mute', { account: acc });
+      });
+
+      reloadBtn.addEventListener('click', () => {
+        invokeTauri('reload_account', { account: acc });
+      });
+
+      expandBtn.addEventListener('click', () => {
+        if (state.is_grid) {
+          invokeTauri('switch_account', { account: acc });
+          updateUI({ active_account: acc, is_grid: false, is_twitch: false });
+        } else {
+          invokeTauri('toggle_grid');
+          updateUI({ is_grid: true, is_twitch: false });
+        }
+      });
+
+      popoutBtn.addEventListener('click', () => {
+        invokeTauri('open_instance_window', { account: acc });
+      });
+
+      closeBtn.addEventListener('click', () => {
+        invokeTauri('close_account', { account: acc });
+      });
+
+      reopenBtn.addEventListener('click', () => {
+        invokeTauri('switch_account', { account: acc });
+      });
+
+      stage.appendChild(panel);
+      panelRefs[acc] = {
+        panel,
+        trainerEl,
+        voteBtn,
+        voteText,
+        livesBtn,
+        livesCount,
+        muteBtn,
+        icVolOn,
+        icVolOff,
+        statusMsg,
+        reopenBtn
       };
-    } catch {
-      return { auto: true, zoom: 0.65 };
     }
   }
 
-  function saveGridZoom(auto, zoom) {
-    try {
-      localStorage.setItem(GRID_ZOOM_STORAGE_KEY, JSON.stringify({ auto, zoom }));
-    } catch {}
+  // =========================================================
+  // SINCRONIZAÇÃO EM TEMPO REAL DO VOTO TOPIDLE POR CONTA
+  // =========================================================
+  const voteStatuses = {};
+
+  function applyVoteStatus(status) {
+    if (!status || typeof status.account !== 'number') return;
+    voteStatuses[status.account] = status;
+    renderVoteButton(status.account);
   }
 
-  function applyGridZoom(zoom, auto) {
-    const clamped = Math.round(Math.max(0.5, Math.min(1.0, zoom)) * 100) / 100;
-    saveGridZoom(auto, clamped);
-    invokeTauri('set_grid_zoom', { zoom: clamped, auto });
-    updateUI({
-      grid_zoom: clamped,
-      grid_zoom_auto: auto,
-      effective_grid_zoom: auto ? state.effective_grid_zoom : clamped
-    });
-  }
+  function renderVoteButton(acc) {
+    const ref = panelRefs[acc];
+    if (!ref) return;
 
-  // =========================================================
-  // TIMER PERSISTENTE DE VOTO TOPIDLE (LOCALSTORAGE POR CONTA)
-  // =========================================================
-  function loadVoteCooldowns() {
-    try {
-      const raw = localStorage.getItem(VOTE_STORAGE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return (parsed && typeof parsed === 'object') ? parsed : {};
-    } catch {
-      return {};
+    const loadedSet = new Set(state.loaded_accounts || []);
+    const isLoaded = loadedSet.has(acc);
+    const vs = voteStatuses[acc];
+
+    ref.voteBtn.classList.remove('ready', 'active', 'waiting');
+
+    if (!isLoaded) {
+      ref.trainerEl.textContent = '';
+      ref.voteBtn.classList.add('waiting');
+      ref.voteText.textContent = 'TopIdle';
+      ref.voteBtn.title = `Conta ${acc} descarregada · Abra a conta para sincronizar o voto TopIdle`;
+      return;
     }
-  }
 
-  function saveVoteCooldowns(map) {
-    try {
-      localStorage.setItem(VOTE_STORAGE_KEY, JSON.stringify(map));
-    } catch {}
-  }
+    if (!vs || !vs.logged_in) {
+      ref.trainerEl.textContent = '';
+      ref.voteBtn.classList.add('waiting');
+      ref.voteText.textContent = 'Aguardando login';
+      ref.voteBtn.title = `Conta ${acc}: entre na sua conta do PokeAFK para sincronizar automaticamente o voto do TopIdle · Clique para abrir TopIdle`;
+      return;
+    }
 
-  function setVoteCooldown(account, untilMs = Date.now() + VOTE_COOLDOWN_MS) {
-    const map = loadVoteCooldowns();
-    map[String(account)] = untilMs;
-    saveVoteCooldowns(map);
-    renderVoteButton();
-  }
+    const who = vs.trainer_name ? vs.trainer_name : `Conta ${acc}`;
+    ref.trainerEl.textContent = vs.trainer_name ? `· ${vs.trainer_name}` : '';
 
-  function clearVoteCooldown(account) {
-    const map = loadVoteCooldowns();
-    delete map[String(account)];
-    saveVoteCooldowns(map);
-    renderVoteButton();
-  }
-
-  function formatRemaining(ms) {
-    const totalMinutes = Math.ceil(ms / 60000);
-    if (totalMinutes <= 1) return 'Voto em 1 min';
-    const hours = Math.floor(totalMinutes / 60);
-    const mins = totalMinutes % 60;
-    if (hours >= 1 && mins === 0) return `Voto em ${hours} h`;
-    if (hours >= 1) return `Voto em ${hours} h ${mins}m`;
-    return `Voto em ${mins} min`;
-  }
-
-  function renderVoteButton() {
-    if (!btnVote || !tbVoteText) return;
-    const acc = state.active_account || 1;
-    const map = loadVoteCooldowns();
-    const until = Number(map[String(acc)] || 0);
-    const remaining = until - Date.now();
-
-    if (remaining > 0) {
-      btnVote.classList.remove('ready');
-      tbVoteText.textContent = formatRemaining(remaining);
-      const nextDate = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      btnVote.title = `Conta ${acc}: próximo voto às ${nextDate} · Clique para abrir TopIdle · Botão direito: resetar timer`;
+    if (vs.active) {
+      ref.voteBtn.classList.add('active');
+      ref.voteText.textContent = vs.time_text ? `Voto ativo · ${vs.time_text}` : 'Voto ativo';
+      const detail = vs.raw_text || '+5% de XP ativo';
+      const renewHint = vs.ready ? ' · Renovação já disponível no TopIdle!' : '';
+      ref.voteBtn.title = `${who} · ${detail}${renewHint} · Sincronizado com PokeAFK (botão direito: atualizar)`;
+    } else if (vs.ready) {
+      ref.voteBtn.classList.add('ready');
+      ref.voteText.textContent = 'Votar agora';
+      const detail = vs.raw_text || 'Vote e ganhe +5% de XP por 12 horas';
+      ref.voteBtn.title = `${who} · ${detail} · Clique para votar no TopIdle já preenchido para ${who}`;
     } else {
-      btnVote.classList.add('ready');
-      tbVoteText.textContent = 'Votar agora';
-      btnVote.title = `Conta ${acc}: voto disponível no TopIdle! Clique para abrir e iniciar o cooldown de 12 h`;
+      ref.voteText.textContent = vs.time_text ? `Voto em ${vs.time_text}` : 'Em cooldown';
+      const detail = vs.raw_text || 'Aguardando próximo voto no TopIdle';
+      ref.voteBtn.title = `${who} · ${detail} · Sincronizado com PokeAFK (botão direito: atualizar)`;
+    }
+  }
+
+  function renderAllVoteButtons() {
+    for (let acc = 1; acc <= NUM_ACCOUNTS; acc++) {
+      renderVoteButton(acc);
     }
   }
 
   // =========================================================
-  // ATUALIZAÇÃO DA INTERFACE (SIDEBAR + CUSTOM TITLEBAR)
+  // ATUALIZAÇÃO DA INTERFACE (SIDEBAR + PAINÉIS POR CONTA)
   // =========================================================
-  function updateMaximizeIcon(isMaximized) {
-    if (!iconMax || !iconRestore) return;
-    iconMax.style.display = isMaximized ? 'none' : 'block';
-    iconRestore.style.display = isMaximized ? 'block' : 'none';
-  }
-
   function updateUI(newState) {
     if (!newState) return;
     state = { ...state, ...newState };
 
     const loadedSet = new Set(state.loaded_accounts || []);
+    const mutedSet = new Set(state.muted_accounts || []);
     const modKey = isMac ? 'Cmd' : 'Ctrl';
+    const liveCount = state.twitch_live_count || 0;
 
-    // Título da barra superior
-    if (tbTitle) {
-      if (state.is_twitch) {
-        tbTitle.textContent = 'Multi-Twitch';
-      } else if (state.is_grid) {
-        tbTitle.textContent = 'Grid 2x2';
-      } else {
-        tbTitle.textContent = `Conta ${state.active_account}`;
-      }
-    }
-
-    // Controle de Zoom Desktop (exibido somente no Modo Grid 2x2)
-    if (gridZoomCtrl && btnZoomReset) {
-      const showZoom = !!state.is_grid && !state.is_twitch;
-      gridZoomCtrl.style.display = showZoom ? 'inline-flex' : 'none';
-      if (showZoom) {
-        const pct = Math.round((state.effective_grid_zoom || state.grid_zoom || 0.65) * 100);
-        btnZoomReset.textContent = state.grid_zoom_auto ? `Auto ${pct}%` : `${pct}%`;
-      }
-    }
-
-    // Botões da sidebar e abas da titlebar (indicando carregada vs descarregada)
+    // Sidebar account buttons
     accountButtons.forEach(btn => {
       const acc = parseInt(btn.dataset.account, 10);
       const isLoaded = loadedSet.has(acc);
@@ -223,21 +318,43 @@
       const dot = btn.querySelector('.status-dot');
       if (dot) dot.classList.toggle('online', isLoaded);
       btn.title = isLoaded
-        ? `Conta ${acc} (${modKey}+${acc}) · Ativa · Botão direito: descarregar e liberar RAM`
-        : `Conta ${acc} (${modKey}+${acc}) · Descarregada (0 MB RAM) · Clique para reabrir`;
+        ? `Conta ${acc} (${modKey}+${acc}) · Ativa · Botão direito: descarregar da RAM`
+        : `Conta ${acc} (${modKey}+${acc}) · Descarregada (0 MB RAM) · Clique para abrir`;
     });
 
-    tbTabs.forEach(tab => {
-      const acc = parseInt(tab.dataset.account, 10);
+    // Stage layout (Individual vs Grid 2x2 vs Twitch)
+    if (stage) {
+      stage.classList.toggle('grid-mode', !!state.is_grid && !state.is_twitch);
+      stage.style.display = state.is_twitch ? 'none' : '';
+    }
+
+    for (let acc = 1; acc <= NUM_ACCOUNTS; acc++) {
+      const ref = panelRefs[acc];
+      if (!ref) continue;
       const isLoaded = loadedSet.has(acc);
-      tab.classList.toggle('active', acc === state.active_account && !state.is_grid && !state.is_twitch);
-      tab.classList.toggle('unloaded', !isLoaded);
-      tab.title = isLoaded
-        ? `Conta ${acc} (${modKey}+${acc}) · Botão direito: descarregar da RAM`
-        : `Conta ${acc} (${modKey}+${acc}) · Descarregada · Clique para abrir`;
-    });
+      const isMuted = state.is_muted || mutedSet.has(acc);
 
-    // Grid
+      ref.panel.classList.toggle('loaded', isLoaded);
+      ref.panel.classList.toggle('visible', !state.is_twitch && (state.is_grid || acc === state.active_account));
+
+      ref.livesCount.textContent = String(liveCount);
+      ref.livesBtn.classList.toggle('has-lives', liveCount > 0);
+
+      ref.muteBtn.classList.toggle('muted', isMuted);
+      ref.icVolOn.style.display = isMuted ? 'none' : 'block';
+      ref.icVolOff.style.display = isMuted ? 'block' : 'none';
+
+      if (isLoaded) {
+        ref.statusMsg.textContent = `Carregando Conta ${acc}...`;
+        ref.reopenBtn.style.display = 'none';
+      } else {
+        ref.statusMsg.textContent = `Conta ${acc} descarregada (0 MB RAM)`;
+        ref.reopenBtn.style.display = 'inline-block';
+      }
+      renderVoteButton(acc);
+    }
+
+    // Botão Grid 2x2
     if (state.is_grid && !state.is_twitch) {
       btnGrid.classList.add('active');
       document.body.classList.add('is-grid');
@@ -246,28 +363,15 @@
       document.body.classList.remove('is-grid');
     }
 
-    // Multi-Twitch e contador de Lives
+    // Botão Twitch
     if (btnTwitch) {
       btnTwitch.classList.toggle('active', !!state.is_twitch);
     }
-    if (tbLivesCount) {
-      const count = state.twitch_live_count || 0;
-      tbLivesCount.textContent = String(count);
-      if (btnTitleLives) {
-        btnTitleLives.classList.toggle('has-lives', count > 0);
-        btnTitleLives.classList.toggle('active', !!state.is_twitch);
-      }
-    }
 
-    // Pin (Always on Top)
-    if (btnPin) {
-      btnPin.classList.toggle('active', !!state.always_on_top);
-    }
-
-    // Sidebar minimizada
+    // Sidebar colapsada
     document.body.classList.toggle('sidebar-collapsed', !!state.sidebar_collapsed);
 
-    // Mute
+    // Mute global
     if (state.is_muted) {
       btnMute.classList.add('muted');
       iconVolumeHigh.style.display = 'none';
@@ -277,113 +381,6 @@
       iconVolumeHigh.style.display = 'block';
       iconVolumeX.style.display = 'none';
     }
-
-    renderVoteButton();
-  }
-
-  // =========================================================
-  // EVENTOS DA CUSTOM TITLEBAR
-  // =========================================================
-  tbTabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-      const account = parseInt(tab.dataset.account, 10);
-      invokeTauri('switch_account', { account });
-      const nextLoaded = Array.from(new Set([...(state.loaded_accounts || []), account]));
-      updateUI({ active_account: account, is_grid: false, is_twitch: false, loaded_accounts: nextLoaded });
-    });
-
-    tab.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      const account = parseInt(tab.dataset.account, 10);
-      invokeTauri('close_account', { account });
-    });
-  });
-
-  if (btnZoomOut) {
-    btnZoomOut.addEventListener('click', () => {
-      const current = state.effective_grid_zoom || state.grid_zoom || 0.65;
-      applyGridZoom(current - 0.05, false);
-    });
-  }
-
-  if (btnZoomIn) {
-    btnZoomIn.addEventListener('click', () => {
-      const current = state.effective_grid_zoom || state.grid_zoom || 0.65;
-      applyGridZoom(current + 0.05, false);
-    });
-  }
-
-  if (btnZoomReset) {
-    btnZoomReset.addEventListener('click', () => {
-      applyGridZoom(0.65, true);
-    });
-  }
-
-  if (btnNewInstance) {
-    btnNewInstance.addEventListener('click', () => {
-      invokeTauri('open_instance_window', { account: null });
-    });
-  }
-
-  if (btnPopout) {
-    btnPopout.addEventListener('click', () => {
-      invokeTauri('open_instance_window', { account: state.active_account || 1 });
-    });
-  }
-
-  if (btnVote) {
-    btnVote.addEventListener('click', () => {
-      const acc = state.active_account || 1;
-      invokeTauri('open_topidle_vote', { account: acc, customUrl: null });
-      setVoteCooldown(acc);
-    });
-
-    btnVote.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      clearVoteCooldown(state.active_account || 1);
-    });
-  }
-
-  if (btnTitleLives) {
-    btnTitleLives.addEventListener('click', () => {
-      invokeTauri('toggle_twitch');
-      updateUI({ is_twitch: !state.is_twitch });
-    });
-  }
-
-  if (btnPin) {
-    btnPin.addEventListener('click', async () => {
-      const pinned = await invokeTauri('window_toggle_pin');
-      if (typeof pinned === 'boolean') {
-        updateUI({ always_on_top: pinned });
-      }
-    });
-  }
-
-  if (btnTitleReload) {
-    btnTitleReload.addEventListener('click', () => {
-      invokeTauri('reload_active');
-    });
-  }
-
-  if (titlebarDrag) {
-    titlebarDrag.addEventListener('dblclick', async () => {
-      const isMax = await invokeTauri('window_toggle_maximize');
-      if (typeof isMax === 'boolean') updateMaximizeIcon(isMax);
-    });
-  }
-
-  if (btnWinMin) {
-    btnWinMin.addEventListener('click', () => invokeTauri('window_minimize'));
-  }
-  if (btnWinMax) {
-    btnWinMax.addEventListener('click', async () => {
-      const isMax = await invokeTauri('window_toggle_maximize');
-      if (typeof isMax === 'boolean') updateMaximizeIcon(isMax);
-    });
-  }
-  if (btnWinClose) {
-    btnWinClose.addEventListener('click', () => invokeTauri('window_close'));
   }
 
   // =========================================================
@@ -397,7 +394,6 @@
       updateUI({ active_account: account, is_grid: false, is_twitch: false, loaded_accounts: nextLoaded });
     });
 
-    // Clique direito: fecha/descarrega a conta da memória RAM mantendo login salvo
     btn.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const account = parseInt(btn.dataset.account, 10);
@@ -465,12 +461,6 @@
     }
   });
 
-  window.addEventListener('storage', (e) => {
-    if (e.key === VOTE_STORAGE_KEY) {
-      renderVoteButton();
-    }
-  });
-
   // =========================================================
   // SINCRONIZAÇÃO COM BACKEND TAURI
   // =========================================================
@@ -480,35 +470,30 @@
         const un1 = await window.__TAURI__.event.listen('state-changed', (event) => {
           updateUI(event.payload);
         });
-        const un2 = await window.__TAURI__.event.listen('window-maximized-changed', (event) => {
-          updateMaximizeIcon(!!event.payload);
+        const un2 = await window.__TAURI__.event.listen('vote-status-changed', (event) => {
+          applyVoteStatus(event.payload);
         });
-        const un3 = await window.__TAURI__.event.listen('topidle-opened', (event) => {
-          const payload = event.payload;
-          if (payload && payload.account) {
-            setVoteCooldown(payload.account);
-          }
-        });
-        cleanupCallbacks.push(un1, un2, un3);
+        cleanupCallbacks.push(un1, un2);
       } catch (err) {
         console.error('[Tauri] Failed to register listeners:', err);
       }
     }
 
     try {
-      // Restaura preferência salva de zoom do modo grade
-      const savedZoom = loadSavedGridZoom();
-      await invokeTauri('set_grid_zoom', { zoom: savedZoom.zoom, auto: savedZoom.auto });
-
       const initialState = await invokeTauri('get_launcher_state');
       if (initialState) updateUI(initialState);
+    } catch {}
 
-      const isMax = await invokeTauri('window_is_maximized');
-      if (typeof isMax === 'boolean') updateMaximizeIcon(isMax);
+    try {
+      const statuses = await invokeTauri('get_vote_statuses');
+      if (Array.isArray(statuses)) {
+        statuses.forEach(applyVoteStatus);
+      }
+      invokeTauri('refresh_vote_status', { account: null });
     } catch {}
   }
 
-  // Monitor de CPU/RAM do processo PokeBox (assíncrono e pausado se janela oculta)
+  // Monitor de CPU/RAM do processo PokeBox
   const sysMonitor = document.getElementById('sys-monitor');
   const sysCpuVal = document.getElementById('sys-cpu-val');
   const sysCpuBar = document.getElementById('sys-cpu-bar');
@@ -556,8 +541,8 @@
   });
 
   window.addEventListener('load', () => {
-    renderVoteButton();
-    activeIntervals.push(setInterval(renderVoteButton, 30000));
+    buildAccountPanels();
+    renderAllVoteButtons();
     setTimeout(() => {
       initBackendSync();
       pollSystemStats();
