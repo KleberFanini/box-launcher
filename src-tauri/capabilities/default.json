@@ -3,7 +3,7 @@
   "identifier": "default",
   "description": "Default capabilities for PokeAFK Multi-Launcher UI",
   "windows": ["main", "instance_*"],
-  "webviews": ["main", "conta_*", "instance_*", "twitch_view"],
+  "webviews": ["main", "instance_*", "twitch_view"],
   "permissions": [
     "core:default",
     "core:event:default",

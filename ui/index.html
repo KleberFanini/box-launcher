@@ -7,6 +7,37 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Custom Frameless Titlebar (Windows / Linux) -->
+  <header class="main-titlebar" id="main-titlebar">
+    <div class="main-tb-drag" id="main-tb-drag" data-tauri-drag-region>
+      <span class="main-tb-dot"></span>
+      <span class="main-tb-title">PokeBox 4</span>
+    </div>
+    <div class="main-tb-controls">
+      <button class="tb-win-btn" id="main-win-min" title="Minimizar" aria-label="Minimizar">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
+          <line x1="2" y1="6" x2="10" y2="6"></line>
+        </svg>
+      </button>
+      <button class="tb-win-btn" id="main-win-max" title="Maximizar / Restaurar" aria-label="Maximizar ou Restaurar">
+        <svg id="main-ic-max" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
+          <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"></rect>
+        </svg>
+        <svg id="main-ic-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" style="display: none;">
+          <rect x="2" y="3.5" width="6.5" height="6.5" rx="0.8"></rect>
+          <path d="M4 3.5V2.2a.8.8 0 0 1 .8-.8H10a.8.8 0 0 1 .8.8V7.4a.8.8 0 0 1-.8.8H8.5"></path>
+        </svg>
+      </button>
+      <button class="tb-win-btn tb-win-close" id="main-win-close" title="Fechar" aria-label="Fechar">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <line x1="2.5" y1="2.5" x2="9.5" y2="9.5"></line>
+          <line x1="9.5" y1="2.5" x2="2.5" y2="9.5"></line>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="app-shell">
   <aside class="sidebar">
     <!-- macOS Drag Handle (quando title_bar_style overlay está ativo) -->
     <div class="mac-drag-handle" data-tauri-drag-region></div>
@@ -70,6 +101,8 @@
         <span class="badge-label">2x2</span>
       </button>
 
+      <div class="divider divider-compact"></div>
+
       <!-- Reload Active -->
       <button class="tool-btn" id="btn-reload" title="Recarregar Ativa (Ctrl+R)">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -102,6 +135,7 @@
 
     <!-- Status Footer -->
     <div class="footer">
+      <div class="divider divider-compact" style="margin-bottom: 6px;"></div>
       <div class="sys-monitor" id="sys-monitor" title="Consumo do PokeBox 4 (CPU e RAM)">
         <div class="sys-row">
           <span class="sys-lbl">CPU</span>
@@ -125,6 +159,7 @@
 
   <!-- Área das Janelas de Cada Conta (cada conta possui sua própria barra superior de 30px estilo IdleDeck) -->
   <main class="stage" id="stage"></main>
+  </div>
 
   <script src="app.js"></script>
 </body>

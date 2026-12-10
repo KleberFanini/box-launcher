@@ -12,17 +12,29 @@ Remove-Item "$RootDir\src-tauri\target\release\pokeafk-multi-launcher.*" -Force 
 (Get-Item "$RootDir\src-tauri\build.rs").LastWriteTime = Get-Date
 
 Write-Host "Configurando ambiente de build..." -ForegroundColor Cyan
-$env:RC = "D:\BuildTools\bin\rc.cmd"
-$env:PATH = "D:\BuildTools\bin;$env:USERPROFILE\.cargo\bin;$env:PATH"
-$env:LIB = "D:\BuildTools\xwin-cache\xwin\crt\lib\x86_64;D:\BuildTools\xwin-cache\xwin\sdk\lib\ucrt\x86_64;D:\BuildTools\xwin-cache\xwin\sdk\lib\um\x86_64;$env:LIB"
-$env:RUSTFLAGS = "-C linker=rust-lld -L D:\BuildTools\xwin-cache\xwin\crt\lib\x86_64 -L D:\BuildTools\xwin-cache\xwin\sdk\lib\ucrt\x86_64 -L D:\BuildTools\xwin-cache\xwin\sdk\lib\um\x86_64"
+$CargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+if ($CargoCmd) {
+    $CargoExe = $CargoCmd.Source
+} elseif (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe") {
+    $CargoExe = "$env:USERPROFILE\.cargo\bin\cargo.exe"
+} else {
+    throw "Cargo não encontrado no PATH nem em $env:USERPROFILE\.cargo\bin\cargo.exe"
+}
+
+Write-Host "Executando testes unitários..." -ForegroundColor Cyan
+& $CargoExe test --manifest-path "$RootDir\src-tauri\Cargo.toml"
+if ($LASTEXITCODE -ne 0) { throw "Falha nos testes do src-tauri" }
+& $CargoExe test --manifest-path "$RootDir\iniciador\Cargo.toml"
+if ($LASTEXITCODE -ne 0) { throw "Falha nos testes do iniciador" }
 
 Write-Host "Compilando PokeAFK Launcher (Release)..." -ForegroundColor Yellow
-& "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release --manifest-path "$RootDir\src-tauri\Cargo.toml"
+& $CargoExe build --release --manifest-path "$RootDir\src-tauri\Cargo.toml"
+if ($LASTEXITCODE -ne 0) { throw "Falha na compilação release do src-tauri" }
 
 Write-Host "Compilando PokeAFK Iniciador com Ícone (Release)..." -ForegroundColor Yellow
 Remove-Item "$RootDir\iniciador\target\release\pokeafk-iniciador.*" -Force -ErrorAction SilentlyContinue
-& "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release --manifest-path "$RootDir\iniciador\Cargo.toml"
+& $CargoExe build --release --manifest-path "$RootDir\iniciador\Cargo.toml"
+if ($LASTEXITCODE -ne 0) { throw "Falha na compilação release do iniciador" }
 
 Write-Host "Executando package-release.ps1..." -ForegroundColor Cyan
 & "$RootDir\scripts\package-release.ps1"

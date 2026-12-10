@@ -72,12 +72,17 @@
       panel.dataset.account = String(acc);
 
       panel.innerHTML = `
-        <header class="panel-bar">
+        <header class="panel-bar acc-border-${acc}">
           <div class="panel-left">
+            <span class="panel-acc-dot acc-dot-${acc}" aria-hidden="true"></span>
             <div class="panel-icon">
               <div class="panel-ball-top"></div>
               <div class="panel-ball-center"></div>
               <div class="panel-ball-bottom"></div>
+              <div class="panel-sprite-clip">
+                <span class="panel-sprite-bg"></span>
+                <img class="panel-sprite-img" alt="" />
+              </div>
               <span class="panel-online-dot"></span>
             </div>
             <span class="panel-title">Conta ${acc}</span>
@@ -155,6 +160,10 @@
         </div>
       `;
 
+      const panelIcon = panel.querySelector('.panel-icon');
+      const spriteBg = panel.querySelector('.panel-sprite-bg');
+      const spriteImg = panel.querySelector('.panel-sprite-img');
+      const titleEl = panel.querySelector('.panel-title');
       const trainerEl = panel.querySelector('.panel-trainer');
       const voteBtn = panel.querySelector('[data-action="vote"]');
       const voteText = panel.querySelector('.panel-vote-text');
@@ -217,9 +226,20 @@
         invokeTauri('switch_account', { account: acc });
       });
 
+      if (spriteImg) {
+        spriteImg.addEventListener('error', () => {
+          if (panelIcon) panelIcon.classList.remove('has-sprite');
+          spriteImg.removeAttribute('src');
+        });
+      }
+
       stage.appendChild(panel);
       panelRefs[acc] = {
         panel,
+        panelIcon,
+        spriteBg,
+        spriteImg,
+        titleEl,
         trainerEl,
         voteBtn,
         voteText,
@@ -245,6 +265,44 @@
     renderVoteButton(status.account);
   }
 
+  function setPanelSprite(ref, spriteUrl, spriteMeta) {
+    if (!ref || !ref.panelIcon || !ref.spriteImg || !ref.spriteBg) return;
+    if (spriteUrl && spriteMeta) {
+      const parts = String(spriteMeta).split('|');
+      const w = Math.max(12, parseFloat(parts[0]) || 32);
+      const h = Math.max(12, parseFloat(parts[1]) || 32);
+      const bgSize = parts[2] || 'auto';
+      const bgPos = parts[3] || '0px 0px';
+      const bgRepeat = parts[4] || 'no-repeat';
+      const scale = Math.min(18 / w, 18 / h);
+      ref.spriteImg.style.display = 'none';
+      ref.spriteImg.removeAttribute('src');
+      ref.spriteBg.style.display = 'block';
+      ref.spriteBg.style.width = `${w}px`;
+      ref.spriteBg.style.height = `${h}px`;
+      ref.spriteBg.style.backgroundImage = `url("${spriteUrl.replace(/"/g, '\\"')}")`;
+      ref.spriteBg.style.backgroundSize = bgSize;
+      ref.spriteBg.style.backgroundPosition = bgPos;
+      ref.spriteBg.style.backgroundRepeat = bgRepeat;
+      ref.spriteBg.style.transform = `translate(-50%, -50%) scale(${scale})`;
+      ref.panelIcon.classList.add('has-sprite');
+    } else if (spriteUrl) {
+      ref.spriteBg.style.display = 'none';
+      ref.spriteBg.style.backgroundImage = '';
+      ref.spriteImg.style.display = 'block';
+      if (ref.spriteImg.getAttribute('src') !== spriteUrl) {
+        ref.spriteImg.src = spriteUrl;
+      }
+      ref.panelIcon.classList.add('has-sprite');
+    } else {
+      ref.panelIcon.classList.remove('has-sprite');
+      ref.spriteBg.style.display = 'none';
+      ref.spriteBg.style.backgroundImage = '';
+      ref.spriteImg.style.display = 'none';
+      ref.spriteImg.removeAttribute('src');
+    }
+  }
+
   function renderVoteButton(acc) {
     const ref = panelRefs[acc];
     if (!ref) return;
@@ -256,6 +314,8 @@
     ref.voteBtn.classList.remove('ready', 'active', 'waiting');
 
     if (!isLoaded) {
+      setPanelSprite(ref, null, null);
+      if (ref.titleEl) ref.titleEl.textContent = `Conta ${acc}`;
       ref.trainerEl.textContent = '';
       ref.voteBtn.classList.add('waiting');
       ref.voteText.textContent = 'TopIdle';
@@ -264,6 +324,8 @@
     }
 
     if (!vs || !vs.logged_in) {
+      setPanelSprite(ref, null, null);
+      if (ref.titleEl) ref.titleEl.textContent = `Conta ${acc}`;
       ref.trainerEl.textContent = '';
       ref.voteBtn.classList.add('waiting');
       ref.voteText.textContent = 'Aguardando login';
@@ -271,8 +333,10 @@
       return;
     }
 
+    setPanelSprite(ref, vs.trainer_sprite || null, vs.trainer_sprite_meta || null);
     const who = vs.trainer_name ? vs.trainer_name : `Conta ${acc}`;
-    ref.trainerEl.textContent = vs.trainer_name ? `· ${vs.trainer_name}` : '';
+    if (ref.titleEl) ref.titleEl.textContent = who;
+    ref.trainerEl.textContent = vs.trainer_name ? `· C${acc}` : '';
 
     if (vs.active) {
       ref.voteBtn.classList.add('active');
@@ -441,7 +505,10 @@
         e.preventDefault();
         const acc = parseInt(key, 10);
         invokeTauri('switch_account', { account: acc });
-        updateUI({ active_account: acc, is_grid: false, is_twitch: false });
+        const nextLoaded = state.loaded_accounts.includes(acc)
+          ? state.loaded_accounts
+          : [...state.loaded_accounts, acc];
+        updateUI({ active_account: acc, is_grid: false, is_twitch: false, loaded_accounts: nextLoaded });
       } else if (key === 'g') {
         e.preventDefault();
         invokeTauri('toggle_grid');
@@ -464,24 +531,62 @@
   // =========================================================
   // SINCRONIZAÇÃO COM BACKEND TAURI
   // =========================================================
+  const mainWinMin = document.getElementById('main-win-min');
+  const mainWinMax = document.getElementById('main-win-max');
+  const mainWinClose = document.getElementById('main-win-close');
+  const mainIcMax = document.getElementById('main-ic-max');
+  const mainIcRestore = document.getElementById('main-ic-restore');
+  const mainTbDrag = document.getElementById('main-tb-drag');
+
+  function updateMainMaxIcon(isMax) {
+    if (!mainIcMax || !mainIcRestore) return;
+    mainIcMax.style.display = isMax ? 'none' : 'block';
+    mainIcRestore.style.display = isMax ? 'block' : 'none';
+  }
+
+  if (mainTbDrag) {
+    mainTbDrag.addEventListener('dblclick', async () => {
+      const isMax = await invokeTauri('window_toggle_maximize');
+      if (typeof isMax === 'boolean') updateMainMaxIcon(isMax);
+    });
+  }
+  if (mainWinMin) mainWinMin.addEventListener('click', () => invokeTauri('window_minimize'));
+  if (mainWinMax) {
+    mainWinMax.addEventListener('click', async () => {
+      const isMax = await invokeTauri('window_toggle_maximize');
+      if (typeof isMax === 'boolean') updateMainMaxIcon(isMax);
+    });
+  }
+  if (mainWinClose) mainWinClose.addEventListener('click', () => invokeTauri('window_close'));
+
+  let receivedLiveState = false;
   async function initBackendSync() {
     if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
       try {
         const un1 = await window.__TAURI__.event.listen('state-changed', (event) => {
+          receivedLiveState = true;
           updateUI(event.payload);
         });
         const un2 = await window.__TAURI__.event.listen('vote-status-changed', (event) => {
           applyVoteStatus(event.payload);
         });
-        cleanupCallbacks.push(un1, un2);
+        const un3 = await window.__TAURI__.event.listen('window-maximized-changed', (event) => {
+          updateMainMaxIcon(!!event.payload);
+        });
+        cleanupCallbacks.push(un1, un2, un3);
       } catch (err) {
         console.error('[Tauri] Failed to register listeners:', err);
       }
     }
 
     try {
+      const isMax = await invokeTauri('window_is_maximized');
+      if (typeof isMax === 'boolean') updateMainMaxIcon(isMax);
+    } catch {}
+
+    try {
       const initialState = await invokeTauri('get_launcher_state');
-      if (initialState) updateUI(initialState);
+      if (initialState && !receivedLiveState) updateUI(initialState);
     } catch {}
 
     try {
@@ -511,25 +616,31 @@
     }
   }
 
+  let isPollingStats = false;
   async function pollSystemStats() {
-    if (document.hidden || state.sidebar_collapsed) return;
-    const stats = await invokeTauri('get_system_stats');
-    if (!stats) return;
+    if (isPollingStats || document.hidden || state.sidebar_collapsed) return;
+    isPollingStats = true;
+    try {
+      const stats = await invokeTauri('get_system_stats');
+      if (!stats) return;
 
-    const cpu = Math.max(0, Math.min(100, stats.cpu_percent || 0));
-    const ramPct = Math.max(0, Math.min(100, stats.ram_percent || 0));
-    const ramMb = stats.app_ram_mb || 0;
-    const ramText = ramMb >= 1024 ? `${(ramMb / 1024).toFixed(1)}G` : `${ramMb}M`;
+      const cpu = Math.max(0, Math.min(100, stats.cpu_percent || 0));
+      const ramPct = Math.max(0, Math.min(100, stats.ram_percent || 0));
+      const ramMb = stats.app_ram_mb || 0;
+      const ramText = ramMb >= 1024 ? `${(ramMb / 1024).toFixed(1)}G` : `${ramMb}M`;
 
-    if (sysCpuVal) sysCpuVal.textContent = `${cpu}%`;
-    if (sysRamVal) sysRamVal.textContent = ramText;
-    setBarLevel(sysCpuBar, cpu);
-    setBarLevel(sysRamBar, ramPct);
+      if (sysCpuVal) sysCpuVal.textContent = `${cpu}%`;
+      if (sysRamVal) sysRamVal.textContent = ramText;
+      setBarLevel(sysCpuBar, cpu);
+      setBarLevel(sysRamBar, ramPct);
 
-    if (sysMonitor) {
-      const procs = stats.proc_count || 1;
-      const totalGb = typeof stats.ram_total_gb === 'number' ? stats.ram_total_gb.toFixed(1) : '?';
-      sysMonitor.title = `PokeBox 4: CPU ${cpu}% | RAM ${ramMb} MB (${ramPct}% de ${totalGb} GB) • ${procs} processos`;
+      if (sysMonitor) {
+        const procs = stats.proc_count || 1;
+        const totalGb = typeof stats.ram_total_gb === 'number' ? stats.ram_total_gb.toFixed(1) : '?';
+        sysMonitor.title = `PokeBox 4: CPU ${cpu}% | RAM ${ramMb} MB (${ramPct}% de ${totalGb} GB) • ${procs} processos`;
+      }
+    } finally {
+      isPollingStats = false;
     }
   }
 
@@ -543,10 +654,8 @@
   window.addEventListener('load', () => {
     buildAccountPanels();
     renderAllVoteButtons();
-    setTimeout(() => {
-      initBackendSync();
-      pollSystemStats();
-      activeIntervals.push(setInterval(pollSystemStats, 3000));
-    }, 500);
+    initBackendSync();
+    pollSystemStats();
+    activeIntervals.push(setInterval(pollSystemStats, 3000));
   });
 })();

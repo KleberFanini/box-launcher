@@ -7,12 +7,12 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
-      --bg: #0f1015;
-      --bar: #161822;
-      --card: #1c1f2e;
-      --border: #262a3e;
-      --accent: #9146ff;
-      --accent-hover: #a970ff;
+      --bg: #0e0e14;
+      --bar: #14141c;
+      --card: #24242c;
+      --border: rgba(255, 255, 255, 0.06);
+      --accent: #7444BC;
+      --accent-hover: #8b5cf6;
       --text: #e2e8f0;
       --muted: #94a3b8;
       --danger: #ef4444;
@@ -33,55 +33,94 @@
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 0 14px;
+      gap: 6px;
+      padding: 0 12px;
       flex-shrink: 0;
     }
     .title {
       display: flex;
       align-items: center;
       gap: 7px;
-      font-weight: 700;
-      font-size: 13px;
-      color: #fff;
-      margin-right: 4px;
-    }
-    .title svg { width: 18px; height: 18px; color: var(--accent); }
-    .btn {
-      height: 30px;
-      padding: 0 11px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--card);
-      color: var(--text);
-      font-size: 12px;
       font-weight: 600;
+      font-size: 12.5px;
+      color: #f8fafc;
+      margin-right: 6px;
+      letter-spacing: -0.01em;
+    }
+    .title svg { width: 16px; height: 16px; color: var(--accent); }
+    .btn {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      background: rgba(255, 255, 255, 0.03);
+      color: #cbd5e1;
+      font-size: 11.5px;
+      font-weight: 500;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       transition: all 0.15s ease;
       white-space: nowrap;
     }
-    .btn:hover { background: #262a3e; color: #fff; }
+    .btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      opacity: 0.85;
+    }
+    .btn:focus-visible,
+    .icon-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
     .btn.active-eco {
-      background: rgba(16, 185, 129, 0.16);
-      border-color: var(--success);
-      color: var(--success);
+      background: rgba(16, 185, 129, 0.11);
+      border-color: rgba(16, 185, 129, 0.28);
+      color: #34d399;
+    }
+    .btn.active-purple {
+      background: rgba(116, 68, 188, 0.16);
+      border-color: rgba(116, 68, 188, 0.4);
+      color: #ddd6fe;
     }
     .btn.paused {
-      background: rgba(239, 68, 68, 0.16);
-      border-color: var(--danger);
+      background: rgba(239, 68, 68, 0.11);
+      border-color: rgba(239, 68, 68, 0.28);
       color: #fca5a5;
+    }
+    .btn-account {
+      background: rgba(116, 68, 188, 0.1);
+      border-color: rgba(116, 68, 188, 0.28);
+      color: #ddd6fe;
+    }
+    .btn-account:hover {
+      background: rgba(116, 68, 188, 0.22);
+      border-color: rgba(116, 68, 188, 0.5);
+      color: #fff;
     }
     .spacer { flex: 1; }
     .count-badge {
-      font-size: 11.5px;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
-      background: var(--bg);
+      background: rgba(255, 255, 255, 0.03);
       border: 1px solid var(--border);
-      padding: 4px 8px;
+      padding: 4px 9px;
       border-radius: 6px;
+    }
+    .twitch-workspace {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--bg);
     }
     .grid {
       flex: 1;
@@ -90,6 +129,110 @@
       padding: 6px;
       overflow: hidden;
       background: var(--bg);
+      min-width: 0;
+    }
+    .logs-drawer {
+      width: 300px;
+      flex-shrink: 0;
+      background: var(--bar);
+      border-left: 1px solid var(--border);
+      display: none;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .twitch-workspace.logs-open .logs-drawer {
+      display: flex;
+    }
+    .logs-head {
+      height: 38px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: #f8fafc;
+      flex-shrink: 0;
+    }
+    .logs-clear-btn {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+      font-size: 10.5px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .logs-clear-btn:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: #fff;
+    }
+    .logs-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .log-item {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .log-ch {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #f1f5f9;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .log-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      flex-shrink: 0;
+    }
+    .log-meta {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .log-time {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #34d399;
+      line-height: 1.2;
+    }
+    .log-date {
+      font-size: 10px;
+      color: var(--muted);
+      line-height: 1.2;
+    }
+    .logs-empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.5;
     }
     .stream-card {
       background: #000;
@@ -100,18 +243,25 @@
       overflow: hidden;
       min-height: 0;
       min-width: 0;
+      position: relative;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .stream-card.claim-pulse {
+      border-color: rgba(16, 185, 129, 0.75);
+      box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35), 0 0 18px rgba(16, 185, 129, 0.22);
     }
     .stream-header {
-      height: 26px;
+      height: 30px;
       background: var(--bar);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 8px;
+      padding: 0 10px;
       font-size: 11.5px;
       font-weight: 600;
       flex-shrink: 0;
+      gap: 8px;
     }
     .stream-name {
       display: flex;
@@ -121,6 +271,48 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      min-width: 0;
+    }
+    .status-pill {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 6px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .status-pill.live {
+      background: rgba(239, 68, 68, 0.14);
+      color: #f87171;
+      border: 1px solid rgba(239, 68, 68, 0.3);
+    }
+    .status-pill.paused {
+      background: rgba(148, 163, 184, 0.12);
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .claim-toast {
+      position: absolute;
+      bottom: 10px;
+      left: 50%;
+      transform: translateX(-50%) translateY(6px);
+      background: rgba(16, 185, 129, 0.16);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #34d399;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 10;
+      white-space: nowrap;
+    }
+    .claim-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
     }
     .dot-live {
       width: 6px;
@@ -206,26 +398,40 @@
     </button>
 
     <button type="button" class="btn active-eco" id="btn-auto-claim" title="Coleta automaticamente o baú de pontos de canal nos chats abertos da Twitch (mesmo em segundo plano)">
-      🎁 Auto-Baú: ON
+      Auto-Baú: ON
+    </button>
+
+    <button type="button" class="btn" id="btn-logs" title="Exibe o histórico com data, horário e live de cada baú coletado">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span id="logs-btn-label">Logs</span>
     </button>
 
     <button type="button" class="btn paused" id="btn-tab-mute" title="Muta o áudio apenas no navegador do app (as lives continuam desmutadas para você ganhar pontos)">
-      🔇 Aba Mutada
+      Aba Mutada
     </button>
 
     <button type="button" class="btn" id="btn-pause-all" title="Descarrega os players mantendo sua lista salva (libera toda a RAM de vídeo)">
       Pausar Tudo
     </button>
 
-    <button type="button" class="btn" id="btn-twitch-login" title="Entrar ou gerenciar sua conta da Twitch no aplicativo">
-      🔑 Conta Twitch
-    </button>
-
     <div class="spacer"></div>
     <span class="count-badge" id="count-badge">0 lives</span>
+    <button type="button" class="btn btn-account" id="btn-twitch-login" title="Entrar ou gerenciar sua conta da Twitch no aplicativo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>Conta Twitch</span>
+    </button>
   </header>
 
-  <main class="grid" id="grid"></main>
+  <div class="twitch-workspace" id="twitch-workspace">
+    <main class="grid" id="grid"></main>
+    <aside class="logs-drawer" id="logs-drawer" aria-label="Logs de Baús Coletados">
+      <div class="logs-head">
+        <span>Logs de Baús</span>
+        <button type="button" class="logs-clear-btn" id="btn-clear-logs">Limpar</button>
+      </div>
+      <div class="logs-list" id="logs-list"></div>
+    </aside>
+  </div>
 
   <script>
     (function() {
@@ -234,26 +440,53 @@
       const ECO_KEY = 'pokebox_twitch_eco';
       const TAB_MUTE_KEY = 'pokebox_twitch_tab_mute';
       const AUTO_CLAIM_KEY = 'pokebox_twitch_auto_claim';
+      const LOGS_KEY = 'pokebox_twitch_claim_logs';
+      const LOGS_OPEN_KEY = 'pokebox_twitch_logs_open';
+
+      function extractChannel(raw) {
+        let v = (raw || '').trim().toLowerCase();
+        if (!v) return '';
+        v = v.replace(/^https?:\/\/(www\.|m\.)?twitch\.tv\//, '');
+        v = v.split(/[/?#]/)[0];
+        return v.replace(/[^a-z0-9_]/g, '');
+      }
 
       let channels = [];
       let chatChannels = [];
       try {
         const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-        if (Array.isArray(saved)) channels = saved;
+        if (Array.isArray(saved)) {
+          channels = [...new Set(saved.map(extractChannel).filter(Boolean))];
+        }
         const savedChats = JSON.parse(localStorage.getItem(CHATS_KEY) || '[]');
-        if (Array.isArray(savedChats)) chatChannels = savedChats;
-      } catch(e) {}
+        if (Array.isArray(savedChats)) {
+          chatChannels = [...new Set(savedChats.map(extractChannel).filter(Boolean))];
+        }
+      } catch(e) {
+        console.warn('[Twitch] Falha ao ler localStorage:', e);
+      }
 
       let ecoMode = localStorage.getItem(ECO_KEY) !== 'false';
       let tabMuted = localStorage.getItem(TAB_MUTE_KEY) !== 'false';
       let autoClaim = localStorage.getItem(AUTO_CLAIM_KEY) !== 'false';
+      let logsOpen = localStorage.getItem(LOGS_OPEN_KEY) === 'true';
+      let claimLogs = [];
+      try {
+        const savedLogs = JSON.parse(localStorage.getItem(LOGS_KEY) || '[]');
+        if (Array.isArray(savedLogs)) claimLogs = savedLogs.slice(0, 200);
+      } catch(e) {}
       let claimedCount = 0;
       let pausedAll = false;
       let maximizedChannel = null;
 
+      const workspace = document.getElementById('twitch-workspace');
       const grid = document.getElementById('grid');
       const btnEco = document.getElementById('btn-eco');
       const btnAutoClaim = document.getElementById('btn-auto-claim');
+      const btnLogs = document.getElementById('btn-logs');
+      const logsBtnLabel = document.getElementById('logs-btn-label');
+      const logsList = document.getElementById('logs-list');
+      const btnClearLogs = document.getElementById('btn-clear-logs');
       const btnTabMute = document.getElementById('btn-tab-mute');
       const btnPauseAll = document.getElementById('btn-pause-all');
       const btnTwitchLogin = document.getElementById('btn-twitch-login');
@@ -266,39 +499,102 @@
           localStorage.setItem(ECO_KEY, String(ecoMode));
           localStorage.setItem(TAB_MUTE_KEY, String(tabMuted));
           localStorage.setItem(AUTO_CLAIM_KEY, String(autoClaim));
+          localStorage.setItem(LOGS_OPEN_KEY, String(logsOpen));
+          localStorage.setItem(LOGS_KEY, JSON.stringify(claimLogs));
         } catch(e) {}
       }
 
       function renderAutoClaimBtn() {
         if (!btnAutoClaim) return;
-        const suffix = claimedCount > 0 ? ` (${claimedCount})` : '';
-        btnAutoClaim.textContent = autoClaim ? `🎁 Auto-Baú: ON${suffix}` : `🎁 Auto-Baú: OFF`;
+        const suffix = claimedCount > 0
+          ? ` • ${claimedCount} ${claimedCount === 1 ? 'coletado' : 'coletados'}`
+          : '';
+        btnAutoClaim.textContent = autoClaim ? `Auto-Baú: ON${suffix}` : `Auto-Baú: OFF`;
         btnAutoClaim.classList.toggle('active-eco', autoClaim);
       }
 
-      function extractChannel(raw) {
-        let v = (raw || '').trim().toLowerCase();
-        if (!v) return '';
-        v = v.replace(/^https?:\/\/(www\.|m\.)?twitch\.tv\//, '');
-        v = v.split(/[/?#]/)[0];
-        return v.replace(/[^a-z0-9_]/g, '');
+      function renderLogs() {
+        if (workspace) workspace.classList.toggle('logs-open', logsOpen);
+        if (btnLogs) btnLogs.classList.toggle('active-purple', logsOpen);
+        if (logsBtnLabel) {
+          logsBtnLabel.textContent = claimLogs.length > 0 ? `Logs (${claimLogs.length})` : 'Logs';
+        }
+        if (!logsList) return;
+        if (claimLogs.length === 0) {
+          logsList.innerHTML = `<div class="logs-empty">Nenhum baú coletado ainda.<br>Quando o Auto-Baú resgatar pontos em uma live, a data, horário e canal aparecerão aqui.</div>`;
+          return;
+        }
+        logsList.innerHTML = '';
+        claimLogs.forEach((entry) => {
+          const row = document.createElement('div');
+          row.className = 'log-item';
+          const chDiv = document.createElement('div');
+          chDiv.className = 'log-ch';
+          const dot = document.createElement('span');
+          dot.className = 'log-dot';
+          const chName = document.createElement('span');
+          chName.textContent = entry.channel || 'twitch';
+          chDiv.appendChild(dot);
+          chDiv.appendChild(chName);
+
+          const meta = document.createElement('div');
+          meta.className = 'log-meta';
+          const tEl = document.createElement('div');
+          tEl.className = 'log-time';
+          tEl.textContent = entry.time || '--:--:--';
+          const dEl = document.createElement('div');
+          dEl.className = 'log-date';
+          dEl.textContent = entry.date || '--/--/----';
+          meta.appendChild(tEl);
+          meta.appendChild(dEl);
+
+          row.appendChild(chDiv);
+          row.appendChild(meta);
+          logsList.appendChild(row);
+        });
       }
 
-      function buildPlayerUrl(channel) {
-        const host = location.hostname || 'tauri.localhost';
-        const params = new URLSearchParams({
-          channel: channel,
-          parent: host,
-          muted: 'true',
-          autoplay: 'true'
+      function recordClaimLog(channelName) {
+        const now = new Date();
+        const date = now.toLocaleDateString('pt-BR');
+        const time = now.toLocaleTimeString('pt-BR', { hour12: false });
+        claimLogs.unshift({
+          channel: channelName || 'desconhecido',
+          date,
+          time
         });
-        if (host !== 'localhost') {
-          params.append('parent', 'localhost');
-        }
-        if (ecoMode) {
-          params.set('quality', '160p30');
-        }
-        return 'https://player.twitch.tv/?' + params.toString();
+        if (claimLogs.length > 200) claimLogs.length = 200;
+        save();
+        renderLogs();
+      }
+
+      function triggerClaimFeedback(channelName) {
+        const cards = channelName
+          ? grid.querySelectorAll(`.stream-card[data-channel="${channelName}"]`)
+          : grid.querySelectorAll('.stream-card');
+        cards.forEach((card) => {
+          card.classList.remove('claim-pulse');
+          void card.offsetWidth;
+          card.classList.add('claim-pulse');
+          const toast = card.querySelector('.claim-toast');
+          if (toast) {
+            toast.classList.add('show');
+            setTimeout(() => toast.classList.remove('show'), 2200);
+          }
+          setTimeout(() => card.classList.remove('claim-pulse'), 1600);
+        });
+      }
+
+      let syncTimer = null;
+      function scheduleSyncStreams(payload) {
+        if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.core.invoke) return;
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => {
+          syncTimer = null;
+          window.__TAURI__.core.invoke('sync_twitch_streams', payload).catch((err) => {
+            console.warn('[Twitch] Falha ao sincronizar streams:', err);
+          });
+        }, 40);
       }
 
       function updateGridLayout(count) {
@@ -327,8 +623,9 @@
         btnEco.textContent = ecoMode ? 'Eco 160p: ON' : 'Qualidade: Auto';
         btnEco.classList.toggle('active-eco', ecoMode);
         renderAutoClaimBtn();
+        renderLogs();
         if (btnTabMute) {
-          btnTabMute.textContent = tabMuted ? '🔇 Aba Mutada' : '🔊 Som da Aba';
+          btnTabMute.textContent = tabMuted ? 'Aba Mutada' : 'Som da Aba';
           btnTabMute.classList.toggle('paused', tabMuted);
           btnTabMute.classList.toggle('active-eco', !tabMuted);
         }
@@ -348,16 +645,15 @@
               <p>Clique em qualquer live dentro do PokeAFK para abri-la automaticamente aqui (modo Eco 160p, aba mutada e coleta automática de baús nos chats abertos).</p>
             </div>
           `;
-          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
-            window.__TAURI__.core.invoke('sync_twitch_streams', {
-              channels: [],
-              chatChannels: [],
-              maximizedChannel: null,
-              ecoMode: ecoMode,
-              pausedAll: pausedAll,
-              tabMuted: tabMuted
-            }).catch(() => {});
-          }
+          scheduleSyncStreams({
+            channels: [],
+            chatChannels: [],
+            maximizedChannel: null,
+            ecoMode: ecoMode,
+            pausedAll: pausedAll,
+            tabMuted: tabMuted,
+            logsOpen: logsOpen
+          });
           return;
         }
 
@@ -366,13 +662,23 @@
           const idx = channels.indexOf(ch);
           const card = document.createElement('div');
           card.className = 'stream-card';
+          card.dataset.channel = ch;
 
           const header = document.createElement('div');
           header.className = 'stream-header';
 
           const nameEl = document.createElement('div');
           nameEl.className = 'stream-name';
-          nameEl.innerHTML = `<span class="dot-live"></span><span>${ch}</span>`;
+          const dotSpan = document.createElement('span');
+          dotSpan.className = 'dot-live';
+          const chSpan = document.createElement('span');
+          chSpan.textContent = ch;
+          const statusPill = document.createElement('span');
+          statusPill.className = 'status-pill ' + (pausedAll ? 'paused' : 'live');
+          statusPill.textContent = pausedAll ? 'PAUSADA' : 'AO VIVO';
+          nameEl.appendChild(dotSpan);
+          nameEl.appendChild(chSpan);
+          nameEl.appendChild(statusPill);
 
           const actions = document.createElement('div');
           actions.className = 'stream-actions';
@@ -439,22 +745,25 @@
           } else {
             wrap.innerHTML = `<div class="paused-overlay"><span>Carregando player da Twitch...</span></div>`;
           }
+          const toast = document.createElement('div');
+          toast.className = 'claim-toast';
+          toast.textContent = '🎁 Baú coletado!';
+          wrap.appendChild(toast);
 
           card.appendChild(header);
           card.appendChild(wrap);
           grid.appendChild(card);
         });
 
-        if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
-          window.__TAURI__.core.invoke('sync_twitch_streams', {
-            channels: channels,
-            chatChannels: chatChannels,
-            maximizedChannel: maximizedChannel,
-            ecoMode: ecoMode,
-            pausedAll: pausedAll,
-            tabMuted: tabMuted
-          }).catch(() => {});
-        }
+        scheduleSyncStreams({
+          channels: channels,
+          chatChannels: chatChannels,
+          maximizedChannel: maximizedChannel,
+          ecoMode: ecoMode,
+          pausedAll: pausedAll,
+          tabMuted: tabMuted,
+          logsOpen: logsOpen
+        });
       }
 
       function addChannel(raw) {
@@ -485,11 +794,27 @@
         });
       }
 
+      if (btnLogs) {
+        btnLogs.addEventListener('click', () => {
+          logsOpen = !logsOpen;
+          save();
+          render();
+        });
+      }
+
+      if (btnClearLogs) {
+        btnClearLogs.addEventListener('click', () => {
+          claimLogs = [];
+          save();
+          renderLogs();
+        });
+      }
+
       if (btnTabMute) {
         btnTabMute.addEventListener('click', () => {
           tabMuted = !tabMuted;
           save();
-          btnTabMute.textContent = tabMuted ? '🔇 Aba Mutada' : '🔊 Som da Aba';
+          btnTabMute.textContent = tabMuted ? 'Aba Mutada' : 'Som da Aba';
           btnTabMute.classList.toggle('paused', tabMuted);
           btnTabMute.classList.toggle('active-eco', !tabMuted);
           if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
@@ -525,8 +850,13 @@
             });
             unlistenBonusClaimed = await window.__TAURI__.event.listen('twitch-bonus-claimed', (ev) => {
               if (ev && ev.payload && typeof ev.payload.total === 'number') {
+                const increased = ev.payload.total > claimedCount;
                 claimedCount = ev.payload.total;
                 renderAutoClaimBtn();
+                if (increased) {
+                  recordClaimLog(ev.payload.channel || null);
+                  triggerClaimFeedback(ev.payload.channel || null);
+                }
               }
             });
           }

@@ -12,7 +12,8 @@ use tauri_plugin_opener::OpenerExt;
 pub const DEFAULT_URL: &str = "https://pokeafk.io";
 pub const DEFAULT_TOPIDLE_URL: &str = "https://topidle.com/jogo/pokeafk-445391";
 pub const TITLEBAR_HEIGHT: f64 = 34.0;
-pub const ACCOUNT_HEADER_HEIGHT: f64 = 30.0;
+pub const MAIN_TITLEBAR_HEIGHT: f64 = if cfg!(target_os = "macos") { 0.0 } else { 24.0 };
+pub const ACCOUNT_HEADER_HEIGHT: f64 = 24.0;
 pub const SIDEBAR_WIDTH_EXPANDED: f64 = 54.0;
 pub const SIDEBAR_WIDTH_COLLAPSED: f64 = 20.0;
 pub const NUM_ACCOUNTS: usize = 4;
@@ -39,9 +40,13 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
         try {
             const parsed = new URL(urlStr, window.location.href);
             const h = parsed.hostname.toLowerCase();
-            return h === "pokeafk.io" || h.endsWith(".pokeafk.io") ||
-                h.includes("google") || h.includes("youtube") || h.includes("discord") || h.includes("cloudflare") ||
-                h.includes("apple") || h.includes("hcaptcha") || h.includes("recaptcha") || h.includes("gstatic");
+            const matchHost = (domain) => h === domain || h.endsWith("." + domain);
+            return matchHost("pokeafk.io") ||
+                matchHost("google.com") || matchHost("google.com.br") || matchHost("youtube.com") ||
+                matchHost("googleapis.com") || matchHost("googleusercontent.com") || matchHost("gstatic.com") ||
+                matchHost("discord.com") || matchHost("discordapp.com") || matchHost("cloudflare.com") ||
+                matchHost("apple.com") || matchHost("icloud.com") ||
+                matchHost("hcaptcha.com") || matchHost("recaptcha.net");
         } catch(e) {
             return false;
         }
@@ -78,10 +83,174 @@ pub const AUDIO_INIT_SCRIPT: &str = r#"
 })();
 "#;
 
-pub fn open_in_external_browser(url: &str) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/c", "start", "", url])
-        .spawn();
+fn lock_unpoisoned<'a, T>(m: &'a Mutex<T>) -> std::sync::MutexGuard<'a, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Watchdog leve para recuperar contas em caso de queda de rede, página de erro do navegador
+/// ou tela branca travada (com cooldown de 35s para nunca entrar em loop nem interromper jogo ativo).
+pub const WATCHDOG_INIT_SCRIPT: &str = r#"
+(function() {
+    if (window.__pokeboxWatchdogInstalled) return;
+    window.__pokeboxWatchdogInstalled = true;
+
+    const TARGET_URL = 'https://pokeafk.io';
+    const COOLDOWN_MS = 35000;
+    let wasOffline = !navigator.onLine;
+
+    function canReloadNow() {
+        try {
+            const last = parseInt(sessionStorage.getItem('pokebox_wd_last') || '0', 10);
+            const now = Date.now();
+            if (now - last < COOLDOWN_MS) return false;
+            sessionStorage.setItem('pokebox_wd_last', String(now));
+            return true;
+        } catch(e) {
+            return true;
+        }
+    }
+
+    function isBrowserErrorPage() {
+        const p = (window.location && window.location.protocol || '').toLowerCase();
+        return p === 'chrome-error:' || p === 'edge:' || p === 'about:neterror';
+    }
+
+    function isDeadBlankPage() {
+        if (document.readyState !== 'complete') return false;
+        const h = (window.location && window.location.hostname || '').toLowerCase();
+        if (h !== 'pokeafk.io' && !h.endsWith('.pokeafk.io')) return false;
+        if (!document.body) return true;
+        const textLen = (document.body.innerText || '').trim().length;
+        const hasMedia = !!document.querySelector('canvas, iframe, input, button');
+        return textLen === 0 && !hasMedia;
+    }
+
+    function recover(reason) {
+        if (!navigator.onLine) return;
+        if (!canReloadNow()) return;
+        console.warn('[PokeBox Watchdog] Recuperando instância (' + reason + ')...');
+        if (isBrowserErrorPage()) {
+            window.location.replace(TARGET_URL);
+        } else {
+            window.location.reload();
+        }
+    }
+
+    window.addEventListener('offline', () => { wasOffline = true; });
+    window.addEventListener('online', () => {
+        if (wasOffline) {
+            wasOffline = false;
+            setTimeout(() => {
+                if (isBrowserErrorPage() || isDeadBlankPage()) {
+                    recover('reconexão de rede');
+                }
+            }, 3000);
+        }
+    });
+
+    setInterval(() => {
+        if (!navigator.onLine) return;
+        if (isBrowserErrorPage()) {
+            recover('página de erro do navegador');
+            return;
+        }
+        if (isDeadBlankPage()) {
+            setTimeout(() => {
+                if (navigator.onLine && isDeadBlankPage()) {
+                    recover('tela em branco travada');
+                }
+            }, 5000);
+        }
+    }, 25000);
+})();
+"#;
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Limpa caches temporários do WebView2 (Cache, Code Cache, GPUCache, Dawn*) no startup
+/// caso o total ultrapasse `max_total_bytes`, preservando Cookies, Local Storage e sessões.
+pub fn clean_stale_temp_caches(app_data_dir: &std::path::Path, max_total_bytes: u64) -> u64 {
+    let profiles_dir = app_data_dir.join("profiles");
+    let Ok(profiles) = std::fs::read_dir(&profiles_dir) else {
+        return 0;
+    };
+
+    let temp_cache_names = [
+        "Cache",
+        "Code Cache",
+        "GPUCache",
+        "DawnGraphiteCache",
+        "DawnWebGPUCache",
+    ];
+    let mut candidates: Vec<(std::path::PathBuf, u64)> = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for profile in profiles.flatten() {
+        let p_path = profile.path();
+        if !p_path.is_dir() {
+            continue;
+        }
+        let bases = [
+            p_path.join("EBWebView").join("Default"),
+            p_path.join("Default"),
+        ];
+        for base in bases {
+            if !base.is_dir() {
+                continue;
+            }
+            for name in temp_cache_names {
+                let target = base.join(name);
+                if target.is_dir() {
+                    let sz = dir_size_bytes(&target);
+                    if sz > 0 {
+                        total_bytes = total_bytes.saturating_add(sz);
+                        candidates.push((target, sz));
+                    }
+                }
+            }
+        }
+    }
+
+    if total_bytes <= max_total_bytes {
+        return 0;
+    }
+
+    let mut freed = 0u64;
+    for (dir, sz) in candidates {
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            freed = freed.saturating_add(sz);
+        }
+    }
+    freed
+}
+
+fn is_valid_http_url(url_str: &str) -> Option<Url> {
+    let trimmed = url_str.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() == "http" || parsed.scheme() == "https" {
+        Some(parsed)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -131,6 +300,7 @@ pub struct TwitchConfig {
     pub tab_muted: bool,
     pub auto_claim_points: bool,
     pub claimed_bonuses: u32,
+    pub logs_open: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -138,6 +308,8 @@ pub struct VoteStatus {
     pub account: usize,
     pub logged_in: bool,
     pub trainer_name: Option<String>,
+    pub trainer_sprite: Option<String>,
+    pub trainer_sprite_meta: Option<String>,
     pub active: bool,
     pub ready: bool,
     pub time_text: Option<String>,
@@ -151,6 +323,12 @@ struct VoteProbePayload {
     logged_in: bool,
     #[serde(rename = "trainerName", default)]
     trainer_name: String,
+    #[serde(rename = "trainerSprite", default)]
+    trainer_sprite: String,
+    #[serde(rename = "trainerSpriteMeta", default)]
+    trainer_sprite_meta: String,
+    #[serde(rename = "spriteDebug", default)]
+    sprite_debug: String,
     #[serde(default)]
     active: bool,
     #[serde(default)]
@@ -162,7 +340,7 @@ struct VoteProbePayload {
 }
 
 // Expressão somente-leitura (passiva, zero variáveis globais, zero mutação de DOM) executada via
-// ICoreWebView2::ExecuteScript apenas em pokeafk.io para sincronizar o status real do voto TopIdle.
+// ICoreWebView2::ExecuteScript apenas em pokeafk.io para sincronizar o status real do voto TopIdle e sprite.
 #[cfg(target_os = "windows")]
 const VOTE_PROBE_SCRIPT: &str = r#"(() => {
   try {
@@ -172,7 +350,98 @@ const VOTE_PROBE_SCRIPT: &str = r#"(() => {
     const nameEl = document.querySelector('.hud-trainer-name');
     const trainerName = nameEl ? (nameEl.textContent || '').trim() : '';
     if (!btn && !trainerName) {
-      return { loggedIn: false, trainerName: '', active: false, ready: false, rawText: '', voteUrl: '' };
+      return { loggedIn: false, trainerName: '', trainerSprite: '', trainerSpriteMeta: '', spriteDebug: '', active: false, ready: false, rawText: '', voteUrl: '' };
+    }
+    let trainerSprite = '';
+    let trainerSpriteMeta = '';
+    let spriteDebug = '';
+    try {
+      const isUiIcon = (s) => /twitch|kick|discord|vip|coin|gem|emerald|diamond|badge|pokeball|crown/.test((s || '').toLowerCase());
+
+      const readBg = (el) => {
+        if (!el || !getComputedStyle) return null;
+        const st = getComputedStyle(el);
+        const bg = st.backgroundImage || '';
+        const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+        if (!m || !m[1]) return null;
+        let url = m[1].trim();
+        if (!url || isUiIcon(url)) return null;
+        try { url = new URL(url, location.href).href; } catch(_) {}
+        const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        const w = Math.round((rect && rect.width) || el.offsetWidth || 32);
+        const h = Math.round((rect && rect.height) || el.offsetHeight || 32);
+        const meta = [
+          Math.max(12, Math.min(256, w)),
+          Math.max(12, Math.min(256, h)),
+          st.backgroundSize || 'auto',
+          st.backgroundPosition || '0px 0px',
+          st.backgroundRepeat || 'no-repeat'
+        ].join('|');
+        return { url, meta };
+      };
+
+      // 1) Seletor exato do avatar no PokeAFK (.hud-trainer .hud-avatar .sprite)
+      const exactEls = document.querySelectorAll(
+        '.hud-trainer .hud-avatar .sprite, .hud-avatar .sprite, .hud-trainer .hud-avatar span, .hud-avatar span[style*="background-image"]'
+      );
+      for (const el of exactEls) {
+        const res = readBg(el);
+        if (res) {
+          trainerSprite = res.url;
+          trainerSpriteMeta = res.meta;
+          break;
+        }
+      }
+
+      // 2) Fallback: busca canvas/img/bg próximo a .hud-trainer-name
+      if (!trainerSprite) {
+        const readCanvas = (el) => {
+          if (!el || el.width < 12 || el.height < 12 || el.width > 512 || el.height > 512) return '';
+          try {
+            const d = el.toDataURL('image/png');
+            if (d && d.startsWith('data:image/png;base64,') && d.length > 100 && d.length <= 65536) return d;
+          } catch(err) {
+            spriteDebug = 'canvas-err:' + (err && err.name || 'err');
+          }
+          return '';
+        };
+        const readImg = (el) => {
+          if (!el) return '';
+          const src = (el.currentSrc || el.getAttribute('src') || '').trim();
+          if (!src || isUiIcon(src)) return '';
+          if (el.complete && el.naturalWidth >= 12 && el.naturalWidth <= 1024) return src;
+          return '';
+        };
+        const scope = document.querySelector('.hud-trainer, .hud-profile, .hud-player') || (nameEl && nameEl.closest('.hud-trainer, .hud-profile'));
+        if (scope) {
+          for (const c of scope.querySelectorAll('canvas')) {
+            trainerSprite = readCanvas(c);
+            if (trainerSprite) break;
+          }
+          if (!trainerSprite) {
+            for (const img of scope.querySelectorAll('img')) {
+              trainerSprite = readImg(img);
+              if (trainerSprite) break;
+            }
+          }
+          if (!trainerSprite) {
+            for (const el of scope.querySelectorAll('[class*="sprite"], [class*="avatar"], [style*="background-image"]')) {
+              const res = readBg(el);
+              if (res) {
+                trainerSprite = res.url;
+                trainerSpriteMeta = res.meta;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!trainerSprite && !spriteDebug) {
+        spriteDebug = 'no-match-in-hud-trainer';
+      }
+    } catch(e) {
+      spriteDebug = 'ex:' + (e && e.message || 'err');
     }
     const active = !!(btn && btn.classList.contains('active'));
     const ready = !!(btn && btn.classList.contains('ready'));
@@ -183,7 +452,7 @@ const VOTE_PROBE_SCRIPT: &str = r#"(() => {
     if (!voteUrl && trainerName) {
       voteUrl = 'https://topidle.com/jogo/pokeafk-445391?votar=1&playerIdentifier=' + encodeURIComponent(trainerName);
     }
-    return { loggedIn: true, trainerName, active, ready, rawText, voteUrl };
+    return { loggedIn: true, trainerName, trainerSprite, trainerSpriteMeta, spriteDebug, active, ready, rawText, voteUrl };
   } catch (e) {
     return null;
   }
@@ -245,6 +514,24 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
         let t = payload.trainer_name.trim();
         if t.is_empty() { None } else { Some(t.to_string()) }
     };
+    let trainer_sprite = {
+        let s = payload.trainer_sprite.trim();
+        let valid = s.len() <= 65536
+            && (s.starts_with("https://") || s.starts_with("http://") || s.starts_with("data:image/"));
+        if payload.logged_in && valid { Some(s.to_string()) } else { None }
+    };
+    let trainer_sprite_meta = if trainer_sprite.is_some() {
+        let m = payload.trainer_sprite_meta.trim();
+        if m.is_empty() || m.len() > 160 { None } else { Some(m.to_string()) }
+    } else {
+        None
+    };
+    if payload.logged_in && trainer_sprite.is_none() && !payload.sprite_debug.is_empty() {
+        log_debug(&format!(
+            "[PokeBox Sprite {}] sem sprite ({})",
+            account, payload.sprite_debug
+        ));
+    }
     let vote_url = {
         let u = payload.vote_url.trim();
         if u.is_empty() { None } else { Some(u.to_string()) }
@@ -261,6 +548,8 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
         account,
         logged_in: payload.logged_in,
         trainer_name,
+        trainer_sprite,
+        trainer_sprite_meta,
         active: payload.logged_in && payload.active,
         ready: payload.logged_in && payload.ready,
         time_text,
@@ -276,7 +565,7 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
     }
 
     let changed = {
-        let mut map = app_state.vote_statuses.lock().unwrap();
+        let mut map = app_state.vote_statuses.lock().unwrap_or_else(|e| e.into_inner());
         let prev = map.get(&account);
         if prev == Some(&status) {
             false
@@ -294,7 +583,7 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
 fn clear_account_vote_status(app: &AppHandle, account: usize) {
     let app_state = app.state::<AppState>();
     let removed = {
-        let mut map = app_state.vote_statuses.lock().unwrap();
+        let mut map = app_state.vote_statuses.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(&account).is_some()
     };
     if removed {
@@ -341,7 +630,7 @@ fn probe_webview_vote_status(app: &AppHandle, wv: &tauri::Webview, account: usiz
 fn probe_all_game_votes(app: &AppHandle) {
     let loaded_accounts = {
         let app_state = app.state::<AppState>();
-        let st = app_state.state.lock().unwrap();
+        let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.loaded_accounts.clone()
     };
 
@@ -379,14 +668,21 @@ pub struct AppState {
 
 fn log_debug(msg: &str) {
     use std::io::Write;
-    println!("{}", msg);
-    eprintln!("{}", msg);
-    let log_path = std::env::temp_dir().join("pokeafk_debug.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-        let _ = writeln!(f, "{}", msg);
+    #[cfg(debug_assertions)]
+    {
+        println!("{}", msg);
+        eprintln!("{}", msg);
     }
     if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
-        let local_path = std::path::PathBuf::from(local_appdata).join("PokeAFKLauncher").join("pokeafk_debug.log");
+        let dir = std::path::PathBuf::from(local_appdata).join("PokeAFKLauncher");
+        let _ = std::fs::create_dir_all(&dir);
+        let local_path = dir.join("pokeafk_debug.log");
+        // Rotaciona o arquivo se ultrapassar 2 MB para evitar crescimento ilimitado em disco
+        if let Ok(meta) = std::fs::metadata(&local_path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                let _ = std::fs::write(&local_path, "");
+            }
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&local_path) {
             let _ = writeln!(f, "{}", msg);
         }
@@ -394,24 +690,9 @@ fn log_debug(msg: &str) {
 }
 
 fn ensure_dir_permissions(dir: &std::path::Path) {
-    let is_new = !dir.exists();
+    // Mantém as ACLs padrão do %LOCALAPPDATA% (restritas ao usuário atual),
+    // evitando expor cookies e tokens OAuth a outros usuários/containers.
     let _ = std::fs::create_dir_all(dir);
-    #[cfg(target_os = "windows")]
-    if is_new {
-        use std::os::windows::process::CommandExt;
-        let path_str = dir.to_string_lossy().to_string();
-        let _ = std::process::Command::new("icacls")
-            .args([
-                &path_str,
-                "/grant",
-                "*S-1-15-2-1:(OI)(CI)F",
-                "/grant",
-                "*S-1-5-32-545:(OI)(CI)F",
-                "/c",
-            ])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output();
-    }
 }
 
 /// Identificador determinístico de 16 bytes para isolar o armazenamento de dados (cookies, localStorage, IndexedDB)
@@ -428,59 +709,30 @@ pub fn get_account_data_store_id(account: usize) -> [u8; 16] {
 
 static LAST_OPENED_URL: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 
-/// Abre URLs externas no navegador padrão do sistema com fallback nativo garantido e debounce
+/// Abre URLs externas (estritamente http/https) no navegador padrão do sistema com debounce
 pub fn open_external_url(app: &AppHandle, url_str: &str) {
-    if url_str.is_empty() || url_str.starts_with("about:") || url_str.starts_with("javascript:") {
+    let Some(parsed) = is_valid_http_url(url_str) else {
+        log_debug(&format!("[PokeBox] URL externa bloqueada (esquema inválido): {}", url_str));
         return;
-    }
+    };
+    let clean_url = parsed.as_str().to_string();
 
     // Debounce: evita abrir abas duplicadas se múltiplos eventos dispararem para a mesma URL em menos de 800ms
     {
-        if let Ok(mut last) = LAST_OPENED_URL.lock() {
-            let now = std::time::Instant::now();
-            if let Some((ref last_url, ref last_time)) = *last {
-                if last_url == url_str && now.duration_since(*last_time).as_millis() < 800 {
-                    log_debug(&format!("[PokeBox] Ignorando abertura duplicada (debounce) para: {}", url_str));
-                    return;
-                }
+        let mut last = lock_unpoisoned(&LAST_OPENED_URL);
+        let now = std::time::Instant::now();
+        if let Some((ref last_url, ref last_time)) = *last {
+            if last_url == &clean_url && now.duration_since(*last_time).as_millis() < 800 {
+                log_debug("[PokeBox] Ignorando abertura duplicada (debounce).");
+                return;
             }
-            *last = Some((url_str.to_string(), now));
         }
+        *last = Some((clean_url.clone(), now));
     }
 
-    log_debug(&format!("[PokeBox] Solicitando abertura de URL externa: {}", url_str));
-    let opener_result = app.opener().open_url(url_str, None::<&str>);
-    if let Err(e) = opener_result {
-        log_debug(&format!("[PokeBox] Opener plugin retornou ({:?}), executando fallback nativo do SO...", e));
-
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            let res = std::process::Command::new("rundll32")
-                .args(["url.dll,FileProtocolHandler", url_str])
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .spawn();
-            if res.is_err() {
-                let _ = std::process::Command::new("cmd")
-                    .args(["/c", "start", "", url_str])
-                    .creation_flags(0x08000000)
-                    .spawn();
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .arg(url_str)
-                .spawn();
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(url_str)
-                .spawn();
-        }
+    log_debug(&format!("[PokeBox] Abrindo URL externa no navegador padrão: {}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), parsed.path()));
+    if let Err(e) = app.opener().open_url(&clean_url, None::<&str>) {
+        log_debug(&format!("[PokeBox] Falha ao abrir URL externa via opener: {:?}", e));
     }
 }
 
@@ -583,13 +835,17 @@ pub fn open_topidle_window(app: &AppHandle, account: usize, url_str: &str) {
     });
 }
 
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{}", domain))
+}
+
 /// Valida se uma URL pertence ao PokeAFK ou a provedores de autenticação OAuth autorizados.
 /// Retorna `true` para manter a navegação dentro da Webview do jogo.
 /// Retorna `false` para redirecionar links externos ao navegador padrão do sistema operacional.
 fn is_allowed_game_navigation(url: &Url) -> bool {
     let scheme = url.scheme();
-    // Permite esquemas internos comuns da Webview
-    if matches!(scheme, "about" | "data" | "blob" | "javascript") {
+    // Permite apenas esquemas internos seguros da Webview
+    if matches!(scheme, "about" | "blob") {
         return true;
     }
 
@@ -603,13 +859,12 @@ fn is_allowed_game_navigation(url: &Url) -> bool {
     let host = host.to_lowercase();
 
     // 1. Domínio principal do PokeAFK e subdomínios
-    if host == "pokeafk.io" || host.ends_with(".pokeafk.io") {
+    if host_matches(&host, "pokeafk.io") {
         return true;
     }
     if let Ok(default_url_parsed) = Url::parse(DEFAULT_URL) {
         if let Some(def_host) = default_url_parsed.host_str() {
-            let def_host = def_host.to_lowercase();
-            if host == def_host || host.ends_with(&format!(".{}", def_host)) {
+            if host_matches(&host, &def_host.to_lowercase()) {
                 return true;
             }
         }
@@ -617,39 +872,34 @@ fn is_allowed_game_navigation(url: &Url) -> bool {
 
     // 2. Provedores de Autenticação / OAuth (Google, Discord, Apple) e serviços essenciais (Cloudflare, Captchas)
     // Discord: mantém autorização OAuth no jogo, mas convites externos (/invite/ ou discord.gg) abrem no navegador do SO
-    if host == "discord.gg" || host.ends_with(".discord.gg") || (host.contains("discord.") && url.path().contains("/invite/")) {
+    if host_matches(&host, "discord.gg") || (host_matches(&host, "discord.com") && url.path().contains("/invite/")) {
         return false;
     }
-    if host == "discord.com" || host.ends_with(".discord.com")
-        || host == "discordapp.com" || host.ends_with(".discordapp.com")
-    {
+    if host_matches(&host, "discord.com") || host_matches(&host, "discordapp.com") {
         return true;
     }
 
     // Google e YouTube (accounts.youtube.com é usado no handshake SetSID da sessão Google OAuth)
-    if host == "google.com" || host.ends_with(".google.com")
-        || host == "youtube.com" || host.ends_with(".youtube.com")
-        || host == "googleapis.com" || host.ends_with(".googleapis.com")
-        || host == "googleusercontent.com" || host.ends_with(".googleusercontent.com")
-        || host == "gstatic.com" || host.ends_with(".gstatic.com")
-        || host == "doubleclick.net" || host.ends_with(".doubleclick.net")
-        || host.contains(".google.")
-        || host.starts_with("accounts.google.")
+    if host_matches(&host, "google.com")
+        || host_matches(&host, "google.com.br")
+        || host_matches(&host, "youtube.com")
+        || host_matches(&host, "googleapis.com")
+        || host_matches(&host, "googleusercontent.com")
+        || host_matches(&host, "gstatic.com")
+        || host_matches(&host, "doubleclick.net")
     {
         return true;
     }
 
     // Apple ID
-    if host == "apple.com" || host.ends_with(".apple.com")
-        || host == "icloud.com" || host.ends_with(".icloud.com")
-    {
+    if host_matches(&host, "apple.com") || host_matches(&host, "icloud.com") {
         return true;
     }
 
     // Cloudflare / Bot Protection / Captchas
-    if host == "cloudflare.com" || host.ends_with(".cloudflare.com")
-        || host == "hcaptcha.com" || host.ends_with(".hcaptcha.com")
-        || host == "recaptcha.net" || host.ends_with(".recaptcha.net")
+    if host_matches(&host, "cloudflare.com")
+        || host_matches(&host, "hcaptcha.com")
+        || host_matches(&host, "recaptcha.net")
     {
         return true;
     }
@@ -737,12 +987,12 @@ fn twitch_stream_rect(
     let pad = 6.0;
     let gap = 6.0;
     let topbar_h = 46.0;
-    let card_header_h = 26.0;
+    let card_header_h = 30.0;
 
     let area_x = sidebar_w + pad;
-    let area_y = topbar_h + pad;
+    let area_y = MAIN_TITLEBAR_HEIGHT + topbar_h + pad;
     let area_w = (content_w - pad * 2.0).max(100.0);
-    let area_h = (content_h - topbar_h - pad * 2.0).max(80.0);
+    let area_h = (content_h - MAIN_TITLEBAR_HEIGHT - topbar_h - pad * 2.0).max(80.0);
 
     let cell_w = (area_w - gap * (cols.saturating_sub(1) as f64)) / (cols as f64);
     let cell_h = (area_h - gap * (rows.saturating_sub(1) as f64)) / (rows as f64);
@@ -757,6 +1007,16 @@ fn twitch_stream_rect(
     (x, y, w, h)
 }
 
+/// Calcula automaticamente o zoom ideal no modo Grade 2x2 para garantir que cada quadrante
+/// mantenha resolução CSS de Desktop (mínimo 1280x720) e não ative o layout mobile do jogo.
+pub fn compute_grid_zoom(quad_w: f64, quad_h: f64) -> f64 {
+    const TARGET_DESKTOP_W: f64 = 1280.0;
+    const TARGET_DESKTOP_H: f64 = 720.0;
+    let zoom_w = quad_w / TARGET_DESKTOP_W;
+    let zoom_h = quad_h / TARGET_DESKTOP_H;
+    zoom_w.min(zoom_h).clamp(0.35, DEFAULT_GAME_ZOOM)
+}
+
 /// Aplica o layout atual (Modo 1 Conta, Grid 2x2 ou Aba Twitch) ajustando bounds e visibilidade
 pub fn apply_layout(window: &Window, state: &LauncherState) {
     let Ok(inner_size) = window.inner_size() else { return };
@@ -768,9 +1028,10 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
     let sidebar_w = current_sidebar_width(state);
     let content_w = (win_w - sidebar_w).max(100.0);
     let content_h = win_h.max(100.0);
+    let avail_h = (win_h - MAIN_TITLEBAR_HEIGHT).max(100.0);
 
     if state.is_twitch {
-        // Oculta as contas (mantendo execução em background) e exibe a aba Multi-Twitch em altura total
+        // Oculta as contas (mantendo execução em background) e exibe a aba Multi-Twitch
         for i in 1..=NUM_ACCOUNTS {
             let label = format!("conta_{}", i);
             if let Some(wv) = window.get_webview(&label) {
@@ -779,18 +1040,18 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
         }
         if let Some(twitch_wv) = window.get_webview("twitch_view") {
             let _ = twitch_wv.set_bounds(Rect {
-                position: LogicalPosition::new(sidebar_w, 0.0).into(),
-                size: LogicalSize::new(content_w, content_h).into(),
+                position: LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT).into(),
+                size: LogicalSize::new(content_w, avail_h).into(),
             });
+            set_webview_memory_low(&twitch_wv, false);
             let _ = twitch_wv.show();
         }
-        let tw_cfg = window
-            .app_handle()
-            .state::<AppState>()
-            .twitch_config
-            .lock()
-            .unwrap()
-            .clone();
+        let tw_cfg = lock_unpoisoned(&window.app_handle().state::<AppState>().twitch_config).clone();
+        let stream_area_w = if tw_cfg.logs_open {
+            (content_w - 300.0).max(240.0)
+        } else {
+            content_w
+        };
         let active_count = if tw_cfg.paused_all {
             0
         } else {
@@ -806,9 +1067,9 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
             let chat_label = format!("twitch_chat_{}", idx);
             if idx < active_count && (maximized_idx.is_none() || maximized_idx == Some(idx)) {
                 let (x, y, w, h) = if maximized_idx == Some(idx) {
-                    twitch_stream_rect(0, 1, sidebar_w, content_w, content_h)
+                    twitch_stream_rect(0, 1, sidebar_w, stream_area_w, content_h)
                 } else {
-                    twitch_stream_rect(idx, active_count, sidebar_w, content_w, content_h)
+                    twitch_stream_rect(idx, active_count, sidebar_w, stream_area_w, content_h)
                 };
                 let ch = &tw_cfg.channels[idx];
                 let has_chat = tw_cfg.chat_channels.iter().any(|c| c == ch);
@@ -824,6 +1085,7 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
                         position: LogicalPosition::new(x, y).into(),
                         size: LogicalSize::new(player_w, h).into(),
                     });
+                    set_webview_memory_low(&wv, false);
                     let _ = wv.show();
                 }
                 if let Some(cwv) = window.get_webview(&chat_label) {
@@ -832,6 +1094,7 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
                             position: LogicalPosition::new(x + player_w, y).into(),
                             size: LogicalSize::new(chat_w, h).into(),
                         });
+                        set_webview_memory_low(&cwv, false);
                         let _ = cwv.show();
                     } else {
                         hide_child_webview(&cwv);
@@ -864,23 +1127,32 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
     }
 
     if state.is_grid {
-        // Modo Grid 2x2: Cada quadrante tem sua própria barra de título (ACCOUNT_HEADER_HEIGHT = 30px)
-        let half_w = (content_w / 2.0).floor();
-        let half_h = (content_h / 2.0).floor();
-        let rem_w = content_w - half_w;
-        let rem_h = content_h - half_h;
-        let top_wv_h = (half_h - ACCOUNT_HEADER_HEIGHT - 1.0).max(40.0);
-        let bot_wv_h = (rem_h - ACCOUNT_HEADER_HEIGHT).max(40.0);
+        // Modo Grid 2x2 com padding 6px e gap 6px para separação visual entre quadrantes
+        let grid_pad = 6.0;
+        let grid_gap = 6.0;
+        let inner_w = (content_w - grid_pad * 2.0 - grid_gap).max(160.0);
+        let inner_h = (avail_h - grid_pad * 2.0 - grid_gap).max(160.0);
+        let w1 = (inner_w / 2.0).floor();
+        let w2 = (inner_w - w1).max(80.0);
+        let h1 = (inner_h / 2.0).floor();
+        let h2 = (inner_h - h1).max(80.0);
+
+        let col1_x = sidebar_w + grid_pad;
+        let col2_x = sidebar_w + grid_pad + w1 + grid_gap;
+        let row1_y = MAIN_TITLEBAR_HEIGHT + grid_pad + ACCOUNT_HEADER_HEIGHT;
+        let row2_y = MAIN_TITLEBAR_HEIGHT + grid_pad + h1 + grid_gap + ACCOUNT_HEADER_HEIGHT;
+        let top_wv_h = (h1 - ACCOUNT_HEADER_HEIGHT).max(40.0);
+        let bot_wv_h = (h2 - ACCOUNT_HEADER_HEIGHT).max(40.0);
 
         let grid_bounds = [
-            // C1: Top-Left (abaixo da barra da Conta 1)
-            (sidebar_w, ACCOUNT_HEADER_HEIGHT, (half_w - 1.0).max(40.0), top_wv_h),
-            // C2: Top-Right (abaixo da barra da Conta 2)
-            (sidebar_w + half_w + 1.0, ACCOUNT_HEADER_HEIGHT, (rem_w - 1.0).max(40.0), top_wv_h),
-            // C3: Bottom-Left (abaixo da barra da Conta 3)
-            (sidebar_w, half_h + ACCOUNT_HEADER_HEIGHT, (half_w - 1.0).max(40.0), bot_wv_h),
-            // C4: Bottom-Right (abaixo da barra da Conta 4)
-            (sidebar_w + half_w + 1.0, half_h + ACCOUNT_HEADER_HEIGHT, (rem_w - 1.0).max(40.0), bot_wv_h),
+            // C1: Top-Left
+            (col1_x, row1_y, w1, top_wv_h),
+            // C2: Top-Right
+            (col2_x, row1_y, w2, top_wv_h),
+            // C3: Bottom-Left
+            (col1_x, row2_y, w1, bot_wv_h),
+            // C4: Bottom-Right
+            (col2_x, row2_y, w2, bot_wv_h),
         ];
 
         for i in 1..=NUM_ACCOUNTS {
@@ -892,20 +1164,20 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
                     size: LogicalSize::new(w, h).into(),
                 });
                 set_webview_memory_low(&wv, false);
-                let _ = wv.set_zoom(DEFAULT_GAME_ZOOM);
+                let _ = wv.set_zoom(compute_grid_zoom(w, h));
                 let _ = wv.show();
             }
         }
     } else {
-        // Modo Individual / Tela Cheia: Conta ativa abaixo da barra de título da própria conta (30px)
-        let single_h = (content_h - ACCOUNT_HEADER_HEIGHT).max(100.0);
+        // Modo Individual / Tela Cheia: Conta ativa abaixo da barra de título principal e da barra da conta
+        let single_h = (avail_h - ACCOUNT_HEADER_HEIGHT).max(100.0);
         for i in 1..=NUM_ACCOUNTS {
             let label = format!("conta_{}", i);
             if let Some(wv) = window.get_webview(&label) {
                 let _ = wv.set_zoom(DEFAULT_GAME_ZOOM);
                 if i == state.active_account {
                     let _ = wv.set_bounds(Rect {
-                        position: LogicalPosition::new(sidebar_w, ACCOUNT_HEADER_HEIGHT).into(),
+                        position: LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT + ACCOUNT_HEADER_HEIGHT).into(),
                         size: LogicalSize::new(content_w, single_h).into(),
                     });
                     set_webview_memory_low(&wv, false);
@@ -930,7 +1202,7 @@ pub fn ensure_twitch_webview(app: &AppHandle, state: &LauncherState) {
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
     let sidebar_w = current_sidebar_width(state);
     let content_w = (logical_size.width - sidebar_w).max(100.0);
-    let content_h = logical_size.height.max(100.0);
+    let content_h = (logical_size.height - MAIN_TITLEBAR_HEIGHT).max(100.0);
 
     let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
         std::env::temp_dir().join("pokeafk_launcher_data")
@@ -967,7 +1239,7 @@ pub fn ensure_twitch_webview(app: &AppHandle, state: &LauncherState) {
 
     if let Err(e) = window.add_child(
         webview_builder,
-        LogicalPosition::new(sidebar_w, 0.0),
+        LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT),
         LogicalSize::new(content_w, content_h),
     ) {
         log_debug(&format!("[PokeBox] Erro ao criar twitch_view: {:?}", e));
@@ -981,7 +1253,7 @@ pub fn switch_account_internal(app: &AppHandle, account: usize) {
     let _ = ensure_single_game_view(app, account);
     let app_state = app.state::<AppState>();
     let current_state = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.active_account = account;
         st.is_grid = false;
         st.is_twitch = false;
@@ -1012,7 +1284,7 @@ pub fn close_account_internal(app: &AppHandle, account: usize) {
 
     let app_state = app.state::<AppState>();
     let current_state = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.loaded_accounts.retain(|&x| x != account);
         if st.active_account == account {
             if let Some(&next_acc) = st.loaded_accounts.first() {
@@ -1035,7 +1307,7 @@ pub fn close_account_internal(app: &AppHandle, account: usize) {
 pub fn toggle_grid_internal(app: &AppHandle) {
     let app_state = app.state::<AppState>();
     let will_be_grid = {
-        let st = app_state.state.lock().unwrap();
+        let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         !st.is_grid
     };
 
@@ -1046,7 +1318,7 @@ pub fn toggle_grid_internal(app: &AppHandle) {
     }
 
     let current_state = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.is_grid = will_be_grid;
         st.is_twitch = false;
         st.clone()
@@ -1062,7 +1334,9 @@ pub fn is_topidle_url(url: &Url) -> bool {
     url.host_str()
         .map(|h| {
             let lower = h.to_lowercase();
-            lower == "topidle.com" || lower.ends_with(".topidle.com") || lower.contains("topidle.")
+            host_matches(&lower, "topidle.com")
+                || host_matches(&lower, "topidle.gg")
+                || host_matches(&lower, "topidle.io")
         })
         .unwrap_or(false)
 }
@@ -1094,11 +1368,11 @@ pub fn open_twitch_with_channel(app: &AppHandle, channel: &str) {
     let channel_owned = channel.to_string();
     let app_state = app.state::<AppState>();
     {
-        let mut pending = app_state.pending_twitch_channel.lock().unwrap();
+        let mut pending = app_state.pending_twitch_channel.lock().unwrap_or_else(|e| e.into_inner());
         *pending = Some(channel_owned.clone());
     }
     let current_state = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.is_twitch = true;
         st.clone()
     };
@@ -1117,9 +1391,9 @@ pub fn open_twitch_with_channel(app: &AppHandle, channel: &str) {
     } else {
         let app_clone = app.clone();
         std::thread::spawn(move || {
-            let st_now = app_clone.state::<AppState>().state.lock().unwrap().clone();
+            let st_now = app_clone.state::<AppState>().state.lock().unwrap_or_else(|e| e.into_inner()).clone();
             ensure_twitch_webview(&app_clone, &st_now);
-            let st_after = app_clone.state::<AppState>().state.lock().unwrap().clone();
+            let st_after = app_clone.state::<AppState>().state.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(win) = app_clone.get_window("main") {
                 apply_layout(&win, &st_after);
             }
@@ -1131,7 +1405,7 @@ pub fn open_twitch_with_channel(app: &AppHandle, channel: &str) {
 pub fn toggle_twitch_internal(app: &AppHandle) {
     let app_state = app.state::<AppState>();
     let current_state = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.is_twitch = !st.is_twitch;
         st.clone()
     };
@@ -1149,13 +1423,13 @@ pub fn toggle_twitch_internal(app: &AppHandle) {
         std::thread::spawn(move || {
             let st_now = {
                 let st = app_clone.state::<AppState>();
-                let guard = st.state.lock().unwrap();
+                let guard = st.state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.clone()
             };
             ensure_twitch_webview(&app_clone, &st_now);
             let st_after = {
                 let st = app_clone.state::<AppState>();
-                let guard = st.state.lock().unwrap();
+                let guard = st.state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.clone()
             };
             if let Some(win) = app_clone.get_window("main") {
@@ -1170,7 +1444,7 @@ pub fn toggle_twitch_internal(app: &AppHandle) {
 pub fn toggle_sidebar_internal(app: &AppHandle) {
     let app_state = app.state::<AppState>();
     let current_state = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.sidebar_collapsed = !st.sidebar_collapsed;
         st.clone()
     };
@@ -1184,7 +1458,7 @@ pub fn toggle_sidebar_internal(app: &AppHandle) {
 pub fn toggle_mute_internal(app: &AppHandle) {
     let app_state = app.state::<AppState>();
     let (is_muted, current_state) = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         st.is_muted = !st.is_muted;
         if st.is_muted {
             st.muted_accounts = (1..=NUM_ACCOUNTS).collect();
@@ -1212,7 +1486,7 @@ pub fn toggle_account_mute_internal(app: &AppHandle, account: usize) {
     }
     let app_state = app.state::<AppState>();
     let (acc_muted, current_state) = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         let now_muted = if st.muted_accounts.contains(&account) {
             st.muted_accounts.retain(|&x| x != account);
             false
@@ -1248,7 +1522,7 @@ pub fn reload_account_internal(app: &AppHandle, account: usize) {
 
 pub fn reload_active_internal(app: &AppHandle) {
     let app_state = app.state::<AppState>();
-    let current_state = app_state.state.lock().unwrap().clone();
+    let current_state = app_state.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
     if let Some(win) = app.get_window("main") {
         if current_state.is_twitch {
@@ -1277,7 +1551,7 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     }
 
     let app_state = app.state::<AppState>();
-    let _guard = app_state.view_lock.lock().unwrap();
+    let _guard = app_state.view_lock.lock().unwrap_or_else(|e| e.into_inner());
 
     let window = app.get_window("main").ok_or("Janela principal não encontrada")?;
     let label = format!("conta_{}", account);
@@ -1291,7 +1565,7 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     let width = logical_size.width;
     let height = (logical_size.height - ACCOUNT_HEADER_HEIGHT).max(100.0);
     let (sidebar_w, is_muted) = {
-        let st = app_state.state.lock().unwrap();
+        let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         (
             current_sidebar_width(&st),
             st.is_muted || st.muted_accounts.contains(&account),
@@ -1316,7 +1590,8 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     let app_handle_nav = app.clone();
 
     let mut webview_builder = WebviewBuilder::new(&label, game_url)
-        .initialization_script(AUDIO_INIT_SCRIPT);
+        .initialization_script(AUDIO_INIT_SCRIPT)
+        .initialization_script(WATCHDOG_INIT_SCRIPT);
 
     #[cfg(target_os = "windows")]
     {
@@ -1372,8 +1647,8 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
 
     let child_wv = window.add_child(
         webview_builder,
-        LogicalPosition::new(sidebar_w, ACCOUNT_HEADER_HEIGHT),
-        LogicalSize::new(content_w, height),
+        LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT + ACCOUNT_HEADER_HEIGHT),
+        LogicalSize::new(content_w, (height - MAIN_TITLEBAR_HEIGHT - ACCOUNT_HEADER_HEIGHT).max(100.0)),
     ).map_err(|e| {
         let err_msg = format!("Erro ao acoplar webview {}: {:?}", label, e);
         log_debug(&err_msg);
@@ -1387,7 +1662,7 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     }
 
     let updated = {
-        let mut st = app_state.state.lock().unwrap();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         if !st.loaded_accounts.contains(&account) {
             st.loaded_accounts.push(account);
             st.loaded_accounts.sort_unstable();
@@ -1737,7 +2012,7 @@ async fn get_system_stats() -> SystemStats {
 #[tauri::command]
 fn consume_pending_twitch_channel(app: AppHandle) -> Option<String> {
     let app_state = app.state::<AppState>();
-    let mut pending = app_state.pending_twitch_channel.lock().unwrap();
+    let mut pending = app_state.pending_twitch_channel.lock().unwrap_or_else(|e| e.into_inner());
     pending.take()
 }
 
@@ -1809,7 +2084,7 @@ fn claim_twitch_chat_points(app: &AppHandle) {
     {
         let (enabled, paused_all, channels, chat_channels) = {
             let app_state = app.state::<AppState>();
-            let cfg = app_state.twitch_config.lock().unwrap();
+            let cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
             (
                 cfg.auto_claim_points,
                 cfg.paused_all,
@@ -1840,7 +2115,7 @@ fn claim_twitch_chat_points(app: &AppHandle) {
                                     if hr.is_ok() && result_json.trim() == "true" {
                                         let total = {
                                             let app_state = app_clone.state::<AppState>();
-                                            let mut cfg = app_state.twitch_config.lock().unwrap();
+                                            let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
                                             cfg.claimed_bonuses = cfg.claimed_bonuses.saturating_add(1);
                                             cfg.claimed_bonuses
                                         };
@@ -1876,14 +2151,14 @@ fn claim_twitch_chat_points(app: &AppHandle) {
 #[tauri::command]
 fn set_twitch_auto_claim(app: AppHandle, enabled: bool) {
     let app_state = app.state::<AppState>();
-    let mut cfg = app_state.twitch_config.lock().unwrap();
+    let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.auto_claim_points = enabled;
 }
 
 #[tauri::command]
 fn get_twitch_claimed_count(app: AppHandle) -> u32 {
     let app_state = app.state::<AppState>();
-    let cfg = app_state.twitch_config.lock().unwrap();
+    let cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.claimed_bonuses
 }
 
@@ -1891,7 +2166,7 @@ fn get_twitch_claimed_count(app: AppHandle) -> u32 {
 fn set_twitch_tab_mute(app: AppHandle, muted: bool) {
     {
         let app_state = app.state::<AppState>();
-        let mut cfg = app_state.twitch_config.lock().unwrap();
+        let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.tab_muted = muted;
     }
     if let Some(window) = app.get_window("main") {
@@ -1913,6 +2188,7 @@ fn sync_twitch_streams(
     eco_mode: bool,
     paused_all: bool,
     tab_muted: bool,
+    logs_open: Option<bool>,
 ) {
     let sanitized: Vec<String> = channels
         .into_iter()
@@ -1933,7 +2209,7 @@ fn sync_twitch_streams(
 
     let (old_channels, old_eco) = {
         let app_state = app.state::<AppState>();
-        let mut cfg = app_state.twitch_config.lock().unwrap();
+        let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
         let prev = (cfg.channels.clone(), cfg.eco_mode);
         cfg.channels = sanitized.clone();
         cfg.chat_channels = sanitized_chats.clone();
@@ -1941,6 +2217,7 @@ fn sync_twitch_streams(
         cfg.eco_mode = eco_mode;
         cfg.paused_all = paused_all;
         cfg.tab_muted = tab_muted;
+        cfg.logs_open = logs_open.unwrap_or(false);
         prev
     };
 
@@ -1948,7 +2225,7 @@ fn sync_twitch_streams(
     {
         let app_state = app.state::<AppState>();
         let updated = {
-            let mut st = app_state.state.lock().unwrap();
+            let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
             st.twitch_live_count = if paused_all { 0 } else { sanitized.len() };
             st.clone()
         };
@@ -1956,11 +2233,13 @@ fn sync_twitch_streams(
     }
 
     std::thread::spawn(move || {
+        let app_state_ref = app.state::<AppState>();
+        let _view_guard = lock_unpoisoned(&app_state_ref.view_lock);
         let Some(window) = app.get_window("main") else { return };
         let Ok(inner_size) = window.inner_size() else { return };
         let Ok(scale_factor) = window.scale_factor() else { return };
         let logical_size = inner_size.to_logical::<f64>(scale_factor);
-        let st_now = app.state::<AppState>().state.lock().unwrap().clone();
+        let st_now = app.state::<AppState>().state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let sidebar_w = current_sidebar_width(&st_now);
         let content_w = (logical_size.width - sidebar_w).max(100.0);
         let content_h = logical_size.height.max(100.0);
@@ -2100,7 +2379,7 @@ fn sync_twitch_streams(
             }
         }
 
-        let st_after = app.state::<AppState>().state.lock().unwrap().clone();
+        let st_after = app.state::<AppState>().state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         apply_layout(&window, &st_after);
     });
 }
@@ -2180,7 +2459,7 @@ fn open_twitch_login(app: AppHandle) {
 #[tauri::command]
 fn get_launcher_state(app: AppHandle) -> LauncherState {
     let app_state = app.state::<AppState>();
-    let current_state = app_state.state.lock().unwrap().clone();
+    let current_state = app_state.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
     current_state
 }
 
@@ -2221,7 +2500,7 @@ fn window_toggle_pin(app: AppHandle, window: Window) -> bool {
     if window.label() == "main" {
         let app_state = app.state::<AppState>();
         let updated = {
-            let mut st = app_state.state.lock().unwrap();
+            let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
             st.always_on_top = next;
             st.clone()
         };
@@ -2234,7 +2513,7 @@ fn window_toggle_pin(app: AppHandle, window: Window) -> bool {
 #[tauri::command]
 fn get_vote_statuses(app: AppHandle) -> Vec<VoteStatus> {
     let app_state = app.state::<AppState>();
-    let map = app_state.vote_statuses.lock().unwrap();
+    let map = app_state.vote_statuses.lock().unwrap_or_else(|e| e.into_inner());
     map.values().cloned().collect()
 }
 
@@ -2315,7 +2594,7 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
         Some(acc) if acc >= 1 => acc,
         _ => {
             let app_state = app.state::<AppState>();
-            let mut next = app_state.next_instance_id.lock().unwrap();
+            let mut next = app_state.next_instance_id.lock().unwrap_or_else(|e| e.into_inner());
             let id = *next;
             *next += 1;
             id
@@ -2388,7 +2667,8 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
 
         let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
         let mut child_builder = WebviewBuilder::new(&wv_label, game_url)
-            .initialization_script(AUDIO_INIT_SCRIPT);
+            .initialization_script(AUDIO_INIT_SCRIPT)
+            .initialization_script(WATCHDOG_INIT_SCRIPT);
 
         #[cfg(target_os = "windows")]
         {
@@ -2559,6 +2839,7 @@ pub fn run() {
                 tab_muted: true,
                 auto_claim_points: true,
                 claimed_bonuses: 0,
+                logs_open: false,
             }),
             topidle_urls: Mutex::new(std::collections::HashMap::new()),
             vote_statuses: Mutex::new(std::collections::HashMap::new()),
@@ -2602,6 +2883,13 @@ pub fn run() {
             let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
                 std::env::temp_dir().join("pokeafk_launcher_data")
             });
+            let freed_bytes = clean_stale_temp_caches(&app_data_dir, 120 * 1024 * 1024);
+            if freed_bytes > 0 {
+                log_debug(&format!(
+                    "[PokeBox] Limpeza automática liberou {:.1} MB de cache temporário (sessões preservadas)",
+                    freed_bytes as f64 / (1024.0 * 1024.0)
+                ));
+            }
             let ui_profile = app_data_dir.join("profiles").join("ui");
             ensure_dir_permissions(&ui_profile);
 
@@ -2610,6 +2898,11 @@ pub fn run() {
                 .title("PokeBox 4")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 600.0);
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                webview_win_builder = webview_win_builder.decorations(false);
+            }
 
             #[cfg(target_os = "windows")]
             {
@@ -2658,7 +2951,7 @@ pub fn run() {
                 match event {
                     tauri::WindowEvent::Resized(_) => {
                         let app_state = app_handle_clone.state::<AppState>();
-                        let current_state = app_state.state.lock().unwrap().clone();
+                        let current_state = app_state.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         apply_layout(&win_clone, &current_state);
                         let is_max = win_clone.is_maximized().unwrap_or(false);
                         let _ = win_clone.emit("window-maximized-changed", is_max);
@@ -2713,4 +3006,140 @@ pub fn run() {
     builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_http_url() {
+        assert!(is_valid_http_url("https://pokeafk.io").is_some());
+        assert!(is_valid_http_url("http://localhost:8080/test").is_some());
+        assert!(is_valid_http_url("").is_none());
+        assert!(is_valid_http_url("javascript:alert(1)").is_none());
+        assert!(is_valid_http_url("JAVASCRIPT:alert(1)").is_none());
+        assert!(is_valid_http_url("file:///C:/Windows/win.ini").is_none());
+        assert!(is_valid_http_url("about:blank").is_none());
+    }
+
+    #[test]
+    fn test_is_topidle_url() {
+        assert!(is_topidle_url(&Url::parse("https://topidle.com/game/pokeafk").unwrap()));
+        assert!(is_topidle_url(&Url::parse("https://www.topidle.com/vote").unwrap()));
+        assert!(is_topidle_url(&Url::parse("https://topidle.gg/vote").unwrap()));
+        assert!(!is_topidle_url(&Url::parse("https://topidle.attacker.com").unwrap()));
+        assert!(!is_topidle_url(&Url::parse("https://evil.com/topidle.com").unwrap()));
+    }
+
+    #[test]
+    fn test_is_allowed_game_navigation() {
+        assert!(is_allowed_game_navigation(&Url::parse("https://pokeafk.io/play").unwrap()));
+        assert!(is_allowed_game_navigation(&Url::parse("https://c1.pokeafk.io/ws").unwrap()));
+        assert!(is_allowed_game_navigation(&Url::parse("https://accounts.google.com/o/oauth2/auth").unwrap()));
+        assert!(is_allowed_game_navigation(&Url::parse("https://challenges.cloudflare.com/turnstile").unwrap()));
+        assert!(!is_allowed_game_navigation(&Url::parse("https://evil.google.attacker.com").unwrap()));
+        assert!(!is_allowed_game_navigation(&Url::parse("https://discord.gg/abc").unwrap()));
+        assert!(!is_allowed_game_navigation(&Url::parse("https://discord.com/invite/abc").unwrap()));
+        assert!(!is_allowed_game_navigation(&Url::parse("javascript:alert(1)").unwrap()));
+        assert!(!is_allowed_game_navigation(&Url::parse("data:text/html,<script>").unwrap()));
+    }
+
+    #[test]
+    fn test_extract_twitch_channel() {
+        assert_eq!(
+            extract_twitch_channel(&Url::parse("https://www.twitch.tv/Gaules").unwrap()),
+            Some("gaules".to_string())
+        );
+        assert_eq!(
+            extract_twitch_channel(&Url::parse("https://twitch.tv/ovelhera?ref=pokeafk").unwrap()),
+            Some("ovelhera".to_string())
+        );
+        assert_eq!(
+            extract_twitch_channel(&Url::parse("https://www.twitch.tv/directory/all").unwrap()),
+            None
+        );
+        assert_eq!(
+            extract_twitch_channel(&Url::parse("https://www.twitch.tv/login").unwrap()),
+            None
+        );
+        assert_eq!(
+            extract_twitch_channel(&Url::parse("https://kick.com/gaules").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn test_compute_twitch_grid() {
+        assert_eq!(compute_twitch_grid(0), (1, 1));
+        assert_eq!(compute_twitch_grid(1), (1, 1));
+        assert_eq!(compute_twitch_grid(2), (2, 1));
+        assert_eq!(compute_twitch_grid(3), (2, 2));
+        assert_eq!(compute_twitch_grid(4), (2, 2));
+        assert_eq!(compute_twitch_grid(5), (3, 2));
+        assert_eq!(compute_twitch_grid(9), (3, 3));
+    }
+
+    #[test]
+    fn test_twitch_stream_rect_bounds() {
+        let (x, y, w, h) = twitch_stream_rect(0, 1, 54.0, 1000.0, 700.0);
+        assert!(x > 54.0);
+        assert!(y >= 46.0 + MAIN_TITLEBAR_HEIGHT);
+        assert!(w > 900.0);
+        assert!(h > 570.0);
+    }
+
+    #[test]
+    fn test_launcher_state_default() {
+        let st = LauncherState::default();
+        assert_eq!(st.active_account, 1);
+        assert!(!st.is_grid);
+        assert!(!st.is_twitch);
+        assert!(!st.sidebar_collapsed);
+        assert!(st.loaded_accounts.is_empty());
+    }
+
+    #[test]
+    fn test_compute_grid_zoom() {
+        let z_1080p = compute_grid_zoom(933.0, 495.0);
+        assert!(933.0 / z_1080p >= 1279.0);
+        assert!(495.0 / z_1080p >= 719.0);
+
+        let z_720p = compute_grid_zoom(613.0, 355.0);
+        assert!(613.0 / z_720p >= 1279.0);
+        assert!(355.0 / z_720p >= 719.0);
+
+        assert_eq!(compute_grid_zoom(2000.0, 1200.0), DEFAULT_GAME_ZOOM);
+    }
+
+    #[test]
+    fn test_clean_stale_temp_caches_preserves_sessions() {
+        let base = std::env::temp_dir().join(format!("pokebox_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let prof_default = base.join("profiles").join("conta_1").join("EBWebView").join("Default");
+        let cache_dir = prof_default.join("Cache");
+        let code_cache = prof_default.join("Code Cache");
+        let local_storage = prof_default.join("Local Storage");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::create_dir_all(&code_cache).unwrap();
+        std::fs::create_dir_all(&local_storage).unwrap();
+        std::fs::write(cache_dir.join("data_0"), vec![1u8; 2048]).unwrap();
+        std::fs::write(code_cache.join("js_0"), vec![2u8; 1024]).unwrap();
+        std::fs::write(prof_default.join("Cookies"), b"session_cookie").unwrap();
+        std::fs::write(local_storage.join("leveldb"), b"auth_token").unwrap();
+
+        // Abaixo do limite: não deve apagar nada
+        assert_eq!(clean_stale_temp_caches(&base, 10_000), 0);
+        assert!(cache_dir.exists());
+
+        // Acima do limite: limpa caches temporários e preserva Cookies / Local Storage
+        let freed = clean_stale_temp_caches(&base, 1024);
+        assert_eq!(freed, 3072);
+        assert!(!cache_dir.exists());
+        assert!(!code_cache.exists());
+        assert!(prof_default.join("Cookies").exists());
+        assert!(local_storage.join("leveldb").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

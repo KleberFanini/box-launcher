@@ -253,6 +253,10 @@
 
       const cleanupFns = [];
 
+      if (navigator.platform?.toUpperCase().includes('MAC') || navigator.userAgent?.toUpperCase().includes('MAC')) {
+        if (btnReload && btnReload.title) btnReload.title = btnReload.title.replace(/Ctrl\+/g, 'Cmd+');
+      }
+
       async function initEvents() {
         if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
           const u1 = await window.__TAURI__.event.listen('window-maximized-changed', (ev) => {
@@ -268,6 +272,21 @@
         }
         const isMax = await invokeTauri('window_is_maximized');
         if (typeof isMax === 'boolean') updateMaxIcon(isMax);
+
+        if (window.__TAURI__ && window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow) {
+          try {
+            const pinned = await window.__TAURI__.window.getCurrentWindow().isAlwaysOnTop();
+            btnPin.classList.toggle('active', !!pinned);
+          } catch {}
+        }
+
+        const launcherState = await invokeTauri('get_launcher_state');
+        if (launcherState && Array.isArray(launcherState.muted_accounts)) {
+          isMuted = launcherState.muted_accounts.includes(account);
+          btnMute.classList.toggle('muted', isMuted);
+          iconVolHigh.style.display = isMuted ? 'none' : 'block';
+          iconVolX.style.display = isMuted ? 'block' : 'none';
+        }
 
         const statuses = await invokeTauri('get_vote_statuses');
         if (Array.isArray(statuses)) {
@@ -287,7 +306,7 @@
       });
 
       renderVoteButton();
-      setTimeout(initEvents, 300);
+      initEvents();
     })();
   </script>
 </body>

@@ -1,10 +1,10 @@
 #![windows_subsystem = "windows"]
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use serde::Deserialize;
@@ -162,7 +162,7 @@ fn create_desktop_shortcut(target: &Path, working_dir: &Path) {
     };
 
     unsafe {
-        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
+        let hr_init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
 
         let mut shell_link_raw: *mut std::ffi::c_void = std::ptr::null_mut();
         let hr = CoCreateInstance(
@@ -204,15 +204,21 @@ fn create_desktop_shortcut(target: &Path, working_dir: &Path) {
             ((*(*link).vtbl).Release)(shell_link_raw);
         }
 
-        CoUninitialize();
+        if hr_init >= 0 {
+            CoUninitialize();
+        }
     }
+}
+
+fn is_valid_https_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://") && trimmed.len() > "https://".len() && !trimmed.contains(char::is_whitespace)
 }
 
 fn get_download_url() -> String {
     let exe_dir = get_exe_dir();
     let candidates = [
         exe_dir.join("iniciador_config.json"),
-        PathBuf::from("iniciador_config.json"),
         get_local_appdata_dir().join("iniciador_config.json"),
     ];
 
@@ -220,8 +226,9 @@ fn get_download_url() -> String {
         if let Ok(content) = fs::read_to_string(c) {
             if let Ok(cfg) = serde_json::from_str::<Config>(&content) {
                 if let Some(url) = cfg.download_url {
-                    if !url.trim().is_empty() {
-                        return url.trim().to_string();
+                    let trimmed = url.trim();
+                    if is_valid_https_url(trimmed) {
+                        return trimmed.to_string();
                     }
                 }
             }
@@ -231,14 +238,15 @@ fn get_download_url() -> String {
     DEFAULT_DOWNLOAD_URL.to_string()
 }
 
-// Estrutura de estado compartilhada com a thread da UI
+// Estrutura de estado compartilhada com a thread da UI (acessada apenas na thread Win32)
 struct AppUIState {
-    _hwnd_label: HWND,
-    hwnd_progress: HWND,
-    hwnd_details: HWND,
+    _hwnd_label: isize,
+    hwnd_progress: isize,
+    hwnd_details: isize,
 }
 
-static mut UI_STATE: Option<AppUIState> = None;
+static UI_STATE: OnceLock<AppUIState> = OnceLock::new();
+static CANCEL_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
@@ -248,19 +256,17 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_UPDATE_PROGRESS => {
-            if let Some(ref state) = UI_STATE {
-                SendMessageW(state.hwnd_progress, PBM_SETPOS, wparam as _, 0);
+            if let Some(state) = UI_STATE.get() {
+                SendMessageW(state.hwnd_progress as HWND, PBM_SETPOS, wparam as _, 0);
             }
             0
         }
         WM_UPDATE_STATUS => {
-            let ptr = wparam as *const u16;
-            if !ptr.is_null() {
-                if let Some(ref state) = UI_STATE {
-                    SetWindowTextW(state.hwnd_details, ptr);
+            if wparam != 0 {
+                let wide = Box::from_raw(wparam as *mut Vec<u16>);
+                if let Some(state) = UI_STATE.get() {
+                    SetWindowTextW(state.hwnd_details as HWND, wide.as_ptr());
                 }
-                // Libera a memória alocada para a string Wide
-                let _ = Box::from_raw(ptr as *mut Vec<u16>);
             }
             0
         }
@@ -272,10 +278,10 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DOWNLOAD_FAILED => {
-            let ptr = wparam as *const u16;
-            let err_msg = if !ptr.is_null() {
-                let slice = std::slice::from_raw_parts(ptr, wcslen(ptr));
-                String::from_utf16_lossy(slice)
+            let err_msg = if wparam != 0 {
+                let wide = Box::from_raw(wparam as *mut Vec<u16>);
+                let len = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+                String::from_utf16_lossy(&wide[..len])
             } else {
                 "Erro desconhecido durante o download.".to_string()
             };
@@ -295,20 +301,14 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DESTROY => {
+            if let Some(flag) = CANCEL_FLAG.get() {
+                flag.store(true, Ordering::Relaxed);
+            }
             PostQuitMessage(0);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
-
-unsafe fn wcslen(mut s: *const u16) -> usize {
-    let mut len = 0;
-    while *s != 0 {
-        len += 1;
-        s = s.add(1);
-    }
-    len
 }
 
 fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
@@ -322,12 +322,9 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
         let wide = Box::new(to_wide(text));
         let ptr = Box::into_raw(wide);
         unsafe {
-            PostMessageW(
-                hwnd,
-                WM_UPDATE_STATUS,
-                ptr as _,
-                0,
-            );
+            if PostMessageW(hwnd, WM_UPDATE_STATUS, ptr as _, 0) == 0 {
+                drop(Box::from_raw(ptr));
+            }
         }
     };
 
@@ -335,7 +332,9 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
         let wide = Box::new(to_wide(err));
         let ptr = Box::into_raw(wide);
         unsafe {
-            PostMessageW(hwnd, WM_DOWNLOAD_FAILED, ptr as _, 0);
+            if PostMessageW(hwnd, WM_DOWNLOAD_FAILED, ptr as _, 0) == 0 {
+                drop(Box::from_raw(ptr));
+            }
         }
     };
 
@@ -373,7 +372,7 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
 
             let flags = INTERNET_FLAG_RELOAD
                 | INTERNET_FLAG_DONT_CACHE
-                | INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTPS;
+                | INTERNET_FLAG_SECURE;
 
             let h_file = InternetOpenUrlW(
                 h_internet,
@@ -387,6 +386,25 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
             if h_file.is_null() {
                 InternetCloseHandle(h_internet);
                 send_error(&format!("Não foi possível conectar na URL:\n{}", url));
+                return;
+            }
+
+            // Verifica código HTTP (exige 2xx)
+            let mut status_code: u32 = 0;
+            let mut status_size = std::mem::size_of::<u32>() as u32;
+            let mut status_index = 0u32;
+            if HttpQueryInfoW(
+                h_file,
+                HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+                &mut status_code as *mut _ as _,
+                &mut status_size,
+                &mut status_index,
+            ) != 0
+                && !(200..300).contains(&status_code)
+            {
+                InternetCloseHandle(h_file);
+                InternetCloseHandle(h_internet);
+                send_error(&format!("Servidor retornou erro HTTP {}.", status_code));
                 return;
             }
 
@@ -417,6 +435,7 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
 
             loop {
                 if cancel_flag.load(Ordering::Relaxed) {
+                    drop(out_file);
                     InternetCloseHandle(h_file);
                     InternetCloseHandle(h_internet);
                     let _ = fs::remove_file(&temp_zip_path);
@@ -431,13 +450,24 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
                     &mut bytes_read,
                 );
 
-                if read_res == 0 || bytes_read == 0 {
+                if read_res == 0 {
+                    drop(out_file);
+                    InternetCloseHandle(h_file);
+                    InternetCloseHandle(h_internet);
+                    let _ = fs::remove_file(&temp_zip_path);
+                    send_error("Falha de rede durante o download.");
+                    return;
+                }
+
+                if bytes_read == 0 {
                     break;
                 }
 
                 if let Err(e) = out_file.write_all(&buffer[..bytes_read as usize]) {
+                    drop(out_file);
                     InternetCloseHandle(h_file);
                     InternetCloseHandle(h_internet);
+                    let _ = fs::remove_file(&temp_zip_path);
                     send_error(&format!("Falha ao gravar arquivo em disco: {}", e));
                     return;
                 }
@@ -464,59 +494,41 @@ fn download_and_extract(hwnd_raw: isize, cancel_flag: Arc<AtomicBool>) {
             InternetCloseHandle(h_file);
             InternetCloseHandle(h_internet);
 
+            if let Err(e) = out_file.flush() {
+                drop(out_file);
+                let _ = fs::remove_file(&temp_zip_path);
+                send_error(&format!("Falha ao finalizar gravação do pacote: {}", e));
+                return;
+            }
+            drop(out_file);
+
             if downloaded_bytes < 1000 {
                 let _ = fs::remove_file(&temp_zip_path);
                 send_error("O arquivo baixado parece corrompido ou URL inválida.");
                 return;
             }
 
-            let _ = fs::rename(&temp_zip_path, &zip_path);
+            if zip_path.exists() {
+                let _ = fs::remove_file(&zip_path);
+            }
+            if let Err(e) = fs::rename(&temp_zip_path, &zip_path) {
+                let _ = fs::remove_file(&temp_zip_path);
+                send_error(&format!("Falha ao mover pacote baixado: {}", e));
+                return;
+            }
         }
     }
 
-    // 2. Extrai os arquivos do ZIP
+    // 2. Extrai os arquivos do ZIP com proteção contra Zip Slip e ZIP Bomb
     send_status("Extraindo arquivos do launcher...");
     unsafe {
         PostMessageW(hwnd, WM_UPDATE_PROGRESS, 95, 0);
     }
 
-    let file = match File::open(&zip_path) {
-        Ok(f) => f,
-        Err(e) => {
-            send_error(&format!("Falha ao abrir pacote ZIP: {}", e));
-            return;
-        }
-    };
-
-    let mut archive = match zip::ZipArchive::new(file) {
-        Ok(a) => a,
-        Err(e) => {
-            send_error(&format!("Arquivo ZIP inválido: {}", e));
-            return;
-        }
-    };
-
-    for i in 0..archive.len() {
-        let mut item = match archive.by_index(i) {
-            Ok(it) => it,
-            Err(_) => continue,
-        };
-
-        let out_path = match item.enclosed_name() {
-            Some(path) => bin_dir.join(path),
-            None => continue,
-        };
-
-        if item.is_dir() {
-            let _ = fs::create_dir_all(&out_path);
-        } else {
-            if let Some(p) = out_path.parent() {
-                let _ = fs::create_dir_all(p);
-            }
-            if let Ok(mut outfile) = File::create(&out_path) {
-                let _ = std::io::copy(&mut item, &mut outfile);
-            }
-        }
+    if let Err(e) = extract_zip_safely(&zip_path, &bin_dir) {
+        let _ = fs::remove_file(&zip_path);
+        send_error(&e);
+        return;
     }
 
     // Remove arquivo ZIP temporário para liberar espaço
@@ -654,10 +666,10 @@ fn main() {
             std::ptr::null(),
         );
 
-        UI_STATE = Some(AppUIState {
-            _hwnd_label: hwnd_label,
-            hwnd_progress,
-            hwnd_details,
+        let _ = UI_STATE.set(AppUIState {
+            _hwnd_label: hwnd_label as isize,
+            hwnd_progress: hwnd_progress as isize,
+            hwnd_details: hwnd_details as isize,
         });
 
         ShowWindow(hwnd_main, SW_SHOW);
@@ -665,6 +677,7 @@ fn main() {
 
         // Inicia thread de download
         let cancel_flag = Arc::new(AtomicBool::new(false));
+        let _ = CANCEL_FLAG.set(cancel_flag.clone());
         let flag_clone = cancel_flag.clone();
         let hwnd_raw = hwnd_main as isize;
         thread::spawn(move || {
@@ -677,6 +690,101 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+const MAX_ZIP_ENTRIES: usize = 512;
+const MAX_ZIP_UNPACK_BYTES: u64 = 256 * 1024 * 1024;
+
+fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = File::open(zip_path).map_err(|e| format!("Falha ao abrir pacote ZIP: {}", e))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Arquivo ZIP inválido: {}", e))?;
+
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err("Pacote ZIP excede o limite de arquivos permitido.".to_string());
+    }
+
+    let mut total_written: u64 = 0;
+
+    for i in 0..archive.len() {
+        let item = archive
+            .by_index(i)
+            .map_err(|e| format!("Entrada inválida no ZIP: {}", e))?;
+
+        let out_path = match item.enclosed_name() {
+            Some(path) => dest_dir.join(path),
+            None => continue,
+        };
+
+        if item.is_dir() {
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Falha ao criar diretório '{}': {}", out_path.display(), e))?;
+        } else {
+            if let Some(p) = out_path.parent() {
+                fs::create_dir_all(p)
+                    .map_err(|e| format!("Falha ao criar pasta '{}': {}", p.display(), e))?;
+            }
+            let remaining = MAX_ZIP_UNPACK_BYTES.saturating_sub(total_written);
+            if remaining == 0 {
+                return Err("Pacote ZIP excede o tamanho máximo de extração.".to_string());
+            }
+            let mut limited = item.take(remaining + 1);
+            let mut outfile = File::create(&out_path)
+                .map_err(|e| format!("Falha ao gravar '{}': {}", out_path.display(), e))?;
+            let copied = std::io::copy(&mut limited, &mut outfile)
+                .map_err(|e| format!("Falha ao extrair '{}': {}", out_path.display(), e))?;
+            total_written = total_written.saturating_add(copied);
+            if total_written > MAX_ZIP_UNPACK_BYTES {
+                return Err("Pacote ZIP excede o limite de tamanho permitido.".to_string());
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_https_url() {
+        assert!(is_valid_https_url("https://github.com/user/repo/releases/latest/download/launcher-files.zip"));
+        assert!(!is_valid_https_url("http://github.com/file.zip"));
+        assert!(!is_valid_https_url("https://"));
+        assert!(!is_valid_https_url("https://example.com/a b.zip"));
+        assert!(!is_valid_https_url("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn test_to_wide_null_terminated() {
+        let w = to_wide("ABC");
+        assert_eq!(w, vec![65, 66, 67, 0]);
+    }
+
+    #[test]
+    fn test_extract_zip_safely_valid() {
+        let temp_root = std::env::temp_dir().join("pokeafk_iniciador_test_zip");
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&temp_root).unwrap();
+
+        let zip_path = temp_root.join("test.zip");
+        let out_dir = temp_root.join("out");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let options = zip::write::SimpleFileOptions::default();
+            zw.start_file("hello.txt", options).unwrap();
+            zw.write_all(b"pokeafk").unwrap();
+            zw.finish().unwrap();
+        }
+
+        extract_zip_safely(&zip_path, &out_dir).unwrap();
+        let content = fs::read_to_string(out_dir.join("hello.txt")).unwrap();
+        assert_eq!(content, "pokeafk");
+
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }
 

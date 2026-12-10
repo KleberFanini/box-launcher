@@ -8,23 +8,33 @@
 }
 
 :root {
+  --main-tb-h: 24px;
   --sidebar-w: 54px;
-  --panel-bar-h: 30px;
-  --bg-main: #0f1015;
-  --bg-bar: #12141e;
-  --bg-sidebar: #161822;
-  --bg-card: #1c1f2e;
-  --bg-card-hover: #262a3e;
-  --accent: #6366f1;
-  --accent-glow: rgba(99, 102, 241, 0.4);
+  --panel-bar-h: 24px;
+  --bg-main: #0e0e14;
+  --bg-bar: #14141c;
+  --bg-sidebar: #14141c;
+  --bg-card: #24242c;
+  --bg-card-hover: #2d2d38;
+  --accent: #7444BC;
+  --accent-cyan: #06b6d4;
+  --accent-glow: rgba(116, 68, 188, 0.42);
   --vote-gold: #f59e0b;
   --vote-gold-bg: rgba(245, 158, 11, 0.14);
-  --border: #232738;
+  --border: rgba(255, 255, 255, 0.06);
   --text-primary: #e2e8f0;
   --text-muted: #94a3b8;
   --text-dim: #64748b;
   --danger: #ef4444;
   --success: #10b981;
+  --acc-1: #7444BC;
+  --acc-2: #06b6d4;
+  --acc-3: #ec4899;
+  --acc-4: #10b981;
+}
+
+body.is-mac {
+  --main-tb-h: 0px;
 }
 
 body {
@@ -35,17 +45,86 @@ body {
   height: 100vh;
   overflow: hidden;
   margin: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* =========================================================
-   SIDEBAR LATERAL (ALTURA TOTAL)
+   TITLEBAR CUSTOMIZADA DA JANELA PRINCIPAL (32px)
+   ========================================================= */
+.main-titlebar {
+  height: var(--main-tb-h);
+  flex-shrink: 0;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 12px;
+  z-index: 30;
+}
+
+body.is-mac .main-titlebar {
+  display: none;
+}
+
+.main-tb-drag {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: drag;
+}
+
+.main-tb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), var(--accent-cyan));
+  box-shadow: 0 0 8px var(--accent-glow);
+}
+
+.main-tb-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+
+.main-tb-controls {
+  height: 100%;
+  display: flex;
+  align-items: stretch;
+  -webkit-app-region: no-drag;
+}
+
+.main-tb-controls .tb-win-btn {
+  width: 36px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.main-tb-controls .tb-win-btn.tb-win-close:hover {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+}
+
+.app-shell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+/* =========================================================
+   SIDEBAR LATERAL
    ========================================================= */
 .sidebar {
   position: fixed;
-  top: 0;
+  top: var(--main-tb-h);
   left: 0;
   width: var(--sidebar-w);
-  height: 100vh;
+  height: calc(100vh - var(--main-tb-h));
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -54,6 +133,7 @@ body {
   padding: 8px 0 8px 0;
   box-shadow: 2px 0 12px rgba(0, 0, 0, 0.35);
   z-index: 20;
+  transition: width 0.15s ease;
 }
 
 /* Collapse / Expand Button */
@@ -216,22 +296,28 @@ body.sidebar-collapsed .collapse-icon {
 
 .active-indicator {
   position: absolute;
-  left: -10px;
+  left: -8px;
   top: 50%;
   transform: translateY(-50%) scaleY(0);
-  width: 4px;
-  height: 24px;
+  width: 3px;
+  height: 22px;
   background: var(--accent);
   border-radius: 0 4px 4px 0;
-  transition: transform 0.2s ease, opacity 0.2s ease;
+  box-shadow: 0 0 8px var(--accent-glow);
+  transition: transform 0.18s ease, opacity 0.18s ease;
   opacity: 0;
 }
 
 .account-btn.active {
-  background: rgba(99, 102, 241, 0.18);
+  background: rgba(116, 68, 188, 0.22);
   border-color: var(--accent);
   color: #ffffff;
   box-shadow: 0 0 14px var(--accent-glow);
+}
+
+.divider-compact {
+  width: 28px;
+  margin: 4px 0;
 }
 
 .account-btn.active .active-indicator {
@@ -373,8 +459,8 @@ body.is-grid .account-btn {
 
 .sys-bar-bg {
   width: 100%;
-  height: 3px;
-  background: #0f1015;
+  height: 2px;
+  background: var(--bg-main);
   border-radius: 2px;
   overflow: hidden;
 }
@@ -382,9 +468,9 @@ body.is-grid .account-btn {
 .sys-bar-fill {
   height: 100%;
   width: 0%;
-  background: var(--success);
+  background: linear-gradient(90deg, var(--accent), var(--accent-cyan));
   border-radius: 2px;
-  transition: width 0.4s ease, background-color 0.3s ease;
+  transition: width 0.35s ease, background 0.3s ease;
 }
 
 .sys-bar-fill.warn { background: #f59e0b; }
@@ -410,7 +496,7 @@ body.is-grid .account-btn {
    ========================================================= */
 .stage {
   position: fixed;
-  top: 0;
+  top: var(--main-tb-h);
   left: var(--sidebar-w);
   right: 0;
   bottom: 0;
@@ -422,6 +508,9 @@ body.is-grid .account-btn {
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-template-rows: 1fr 1fr;
+  padding: 6px;
+  gap: 6px;
+  background: var(--bg-main);
 }
 
 .account-panel {
@@ -441,17 +530,28 @@ body.is-grid .account-btn {
 
 .stage.grid-mode .account-panel {
   display: flex;
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
 }
 
-.stage.grid-mode .account-panel:nth-child(2n) {
-  border-right: none;
+/* Identificação visual por conta (C1..C4) */
+.panel-acc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
+.acc-dot-1 { background: var(--acc-1); box-shadow: 0 0 6px rgba(116, 68, 188, 0.8); }
+.acc-dot-2 { background: var(--acc-2); box-shadow: 0 0 6px rgba(6, 182, 212, 0.8); }
+.acc-dot-3 { background: var(--acc-3); box-shadow: 0 0 6px rgba(236, 72, 153, 0.8); }
+.acc-dot-4 { background: var(--acc-4); box-shadow: 0 0 6px rgba(16, 185, 129, 0.8); }
 
-.stage.grid-mode .account-panel:nth-child(n+3) {
-  border-bottom: none;
-}
+.panel-bar.acc-border-1 { border-left: 2px solid var(--acc-1); }
+.panel-bar.acc-border-2 { border-left: 2px solid var(--acc-2); }
+.panel-bar.acc-border-3 { border-left: 2px solid var(--acc-3); }
+.panel-bar.acc-border-4 { border-left: 2px solid var(--acc-4); }
 
 /* Barra superior individual da janela da conta (Estilo IdleDeck) */
 .panel-bar {
@@ -481,6 +581,56 @@ body.is-grid .account-btn {
   position: relative;
   background: #ff4757;
   flex-shrink: 0;
+  transition: width 0.15s ease, height 0.15s ease, border-radius 0.15s ease;
+}
+
+.panel-icon.has-sprite {
+  width: 20px;
+  height: 20px;
+  border-width: 1px;
+  border-radius: 5px;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.panel-sprite-clip {
+  display: none;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: 4px;
+  position: relative;
+}
+
+.panel-sprite-bg {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform-origin: center center;
+  image-rendering: pixelated;
+}
+
+.panel-sprite-img {
+  display: none;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  border-radius: 4px;
+}
+
+.panel-icon.has-sprite .panel-ball-top,
+.panel-icon.has-sprite .panel-ball-center,
+.panel-icon.has-sprite .panel-ball-bottom {
+  display: none;
+}
+
+.panel-icon.has-sprite .panel-sprite-clip {
+  display: block;
 }
 
 .panel-ball-top {
@@ -533,7 +683,7 @@ body.is-grid .account-btn {
 }
 
 .panel-title {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: #f1f5f9;
   white-space: nowrap;
@@ -569,13 +719,13 @@ body.is-grid .account-btn {
 
 /* Botão Interativo de Voto TopIdle (por conta) */
 .panel-vote-btn {
-  height: 22px;
+  height: 18px;
   padding: 0 7px 0 5px;
-  border-radius: 5px;
+  border-radius: 4px;
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -606,7 +756,7 @@ body.is-grid .account-btn {
 
 .panel-vote-btn.active {
   background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(16, 185, 129, 0.5);
+  border: 1px solid rgba(16, 185, 129, 0.35);
   color: #34d399;
 }
 
@@ -649,13 +799,13 @@ body.is-grid .account-btn {
 
 /* Lives badge */
 .panel-lives-btn {
-  height: 22px;
+  height: 18px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: 4px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -688,22 +838,23 @@ body.is-grid .account-btn {
 }
 
 .panel-icon-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-muted);
+  color: #cbd5e1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: all 0.15s ease;
   outline: none;
 }
 
 .panel-icon-btn:hover {
-  background: var(--bg-card-hover);
+  background: var(--bg-card);
   color: #ffffff;
 }
 
@@ -793,7 +944,7 @@ body.is-grid .account-btn {
 .tb-online-dot { position: absolute; bottom: -2px; right: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--success); border: 1.5px solid var(--bg-bar); z-index: 3; }
 .tb-vote-btn { height: 24px; padding: 0 9px 0 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-muted); font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; outline: none; transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease; }
 .tb-vote-btn.ready { background: var(--vote-gold-bg); border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; }
-.tb-vote-btn.active { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.5); color: #34d399; }
+.tb-vote-btn.active { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.35); color: #34d399; }
 .tb-vote-btn.active .tb-vote-coin { color: #34d399; }
 .tb-vote-btn.waiting { color: var(--text-dim); opacity: 0.85; }
 .tb-vote-btn.waiting .tb-vote-coin { color: var(--text-dim); }
@@ -833,4 +984,30 @@ button,
 .brand,
 .idle-shield {
   -webkit-app-region: no-drag;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sidebar {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.sidebar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .panel-trainer,
+  .tb-trainer,
+  .panel-vote-btn .vote-text,
+  .tb-vote-btn .vote-text {
+    display: none;
+  }
+  .panel-bar,
+  .titlebar {
+    padding: 0 6px;
+  }
 }
