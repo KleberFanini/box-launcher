@@ -58,10 +58,10 @@
       <div class="tb-sep"></div>
 
       <div class="tb-utils">
-        <button class="tb-icon-btn" id="btn-new-inst" title="Abrir outra janela/instância isolada">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
+        <button class="tb-icon-btn" id="btn-dock" title="Trazer esta conta de volta para a janela principal do PokeBox 4" style="display: none;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 10 4 15 9 20"></polyline>
+            <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>
           </svg>
         </button>
 
@@ -128,7 +128,7 @@
       const instTitle = document.getElementById('inst-title');
       const btnVote = document.getElementById('btn-vote');
       const tbVoteText = document.getElementById('tb-vote-text');
-      const btnNewInst = document.getElementById('btn-new-inst');
+      const btnDock = document.getElementById('btn-dock');
       const btnPin = document.getElementById('btn-pin');
       const btnMute = document.getElementById('btn-mute');
       const iconVolOn = btnMute.querySelector('.icon-vol-on');
@@ -209,9 +209,12 @@
         invokeTauri('refresh_vote_status', { account });
       });
 
-      btnNewInst.addEventListener('click', () => {
-        invokeTauri('open_instance_window', { account: null });
-      });
+      if (btnDock && account <= 4) {
+        btnDock.style.display = 'inline-flex';
+        btnDock.addEventListener('click', () => {
+          invokeTauri('redock_instance_window', { account });
+        });
+      }
 
       btnPin.addEventListener('click', async () => {
         const pinned = await invokeTauri('window_toggle_pin');
@@ -284,8 +287,8 @@
         if (launcherState && Array.isArray(launcherState.muted_accounts)) {
           isMuted = launcherState.muted_accounts.includes(account);
           btnMute.classList.toggle('muted', isMuted);
-          iconVolHigh.style.display = isMuted ? 'none' : 'block';
-          iconVolX.style.display = isMuted ? 'block' : 'none';
+          iconVolOn.style.display = isMuted ? 'none' : 'block';
+          iconVolOff.style.display = isMuted ? 'block' : 'none';
         }
 
         const statuses = await invokeTauri('get_vote_statuses');

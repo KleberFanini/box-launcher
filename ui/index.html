@@ -14,6 +14,13 @@
       <span class="main-tb-title">PokeBox 4</span>
     </div>
     <div class="main-tb-controls">
+      <button class="tb-win-btn" id="main-win-tray" title="Rodar em segundo plano (Bandeja do Sistema · Ctrl+Shift+H)" aria-label="Rodar em segundo plano">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 1.8v5.6"></path>
+          <polyline points="3.7 5.2 6 7.5 8.3 5.2"></polyline>
+          <path d="M2 8.6v1.1a.6.6 0 0 0 .6.6h6.8a.6.6 0 0 0 .6-.6V8.6"></path>
+        </svg>
+      </button>
       <button class="tb-win-btn" id="main-win-min" title="Minimizar" aria-label="Minimizar">
         <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3">
           <line x1="2" y1="6" x2="10" y2="6"></line>
@@ -119,6 +126,16 @@
         </svg>
       </button>
 
+      <!-- Mini-Monitor Flutuante (4 Contas) -->
+      <button class="tool-btn" id="btn-monitor" title="Mini-Monitor Flutuante (Ctrl+M)">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+          <polyline points="6 11 9.5 11 11 8 13.5 13.5 15 11 18 11"></polyline>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </button>
+
       <!-- Mute All -->
       <button class="tool-btn" id="btn-mute" title="Mutar/Desmutar Todas as Contas">
         <svg class="icon icon-volume-high" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -157,7 +174,7 @@
     </div>
   </aside>
 
-  <!-- Área das Janelas de Cada Conta (cada conta possui sua própria barra superior de 30px estilo IdleDeck) -->
+  <!-- Área das Janelas de Cada Conta -->
   <main class="stage" id="stage"></main>
   </div>
 

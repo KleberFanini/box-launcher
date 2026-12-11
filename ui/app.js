@@ -1,4 +1,4 @@
-// PokeBox 4 UI Controller — Barra Individual por Conta (C1–C4) + Sincronização Real TopIdle + Sidebar
+// PokeBox 4 UI Controller — Barra Individual por Conta (C1–C4) + Sincronização Real TopIdle + Sidebar + Segundo Plano
 (function() {
   'use strict';
 
@@ -18,6 +18,7 @@
   const btnGrid = document.getElementById('btn-grid');
   const btnReload = document.getElementById('btn-reload');
   const btnTwitch = document.getElementById('btn-twitch');
+  const btnMonitor = document.getElementById('btn-monitor');
   const btnMute = document.getElementById('btn-mute');
   const iconVolumeHigh = btnMute.querySelector('.icon-volume-high');
   const iconVolumeX = btnMute.querySelector('.icon-volume-x');
@@ -43,6 +44,7 @@
     always_on_top: false,
     twitch_live_count: 0,
     loaded_accounts: [1, 2, 3, 4],
+    detached_accounts: [],
     muted_accounts: []
   };
 
@@ -137,7 +139,7 @@
                 </svg>
               </button>
 
-              <button class="panel-icon-btn" data-action="popout" title="Abrir Conta ${acc} em janela separada">
+              <button class="panel-icon-btn" data-action="popout" title="Transferir Conta ${acc} para janela separada">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
                   <polyline points="15 3 21 3 21 9"></polyline>
@@ -156,7 +158,11 @@
         </header>
         <div class="panel-body">
           <span class="panel-status-msg">Carregando Conta ${acc}...</span>
-          <button class="panel-open-btn" data-action="reopen" style="display: none;">Abrir Conta ${acc}</button>
+          <div class="panel-body-actions">
+            <button class="panel-open-btn" data-action="reopen" style="display: none;">Abrir Conta ${acc}</button>
+            <button class="panel-open-btn panel-btn-secondary" data-action="focus-detached" style="display: none;">Focar Janela</button>
+            <button class="panel-open-btn" data-action="redock" style="display: none;">Trazer de Volta</button>
+          </div>
         </div>
       `;
 
@@ -178,6 +184,8 @@
       const closeBtn = panel.querySelector('[data-action="close"]');
       const statusMsg = panel.querySelector('.panel-status-msg');
       const reopenBtn = panel.querySelector('[data-action="reopen"]');
+      const focusDetachedBtn = panel.querySelector('[data-action="focus-detached"]');
+      const redockBtn = panel.querySelector('[data-action="redock"]');
 
       voteBtn.addEventListener('click', () => {
         const vs = voteStatuses[acc];
@@ -226,6 +234,14 @@
         invokeTauri('switch_account', { account: acc });
       });
 
+      focusDetachedBtn.addEventListener('click', () => {
+        invokeTauri('open_instance_window', { account: acc });
+      });
+
+      redockBtn.addEventListener('click', () => {
+        invokeTauri('redock_instance_window', { account: acc });
+      });
+
       if (spriteImg) {
         spriteImg.addEventListener('error', () => {
           if (panelIcon) panelIcon.classList.remove('has-sprite');
@@ -249,7 +265,9 @@
         icVolOn,
         icVolOff,
         statusMsg,
-        reopenBtn
+        reopenBtn,
+        focusDetachedBtn,
+        redockBtn
       };
     }
   }
@@ -308,7 +326,8 @@
     if (!ref) return;
 
     const loadedSet = new Set(state.loaded_accounts || []);
-    const isLoaded = loadedSet.has(acc);
+    const detachedSet = new Set(state.detached_accounts || []);
+    const isLoaded = loadedSet.has(acc) || detachedSet.has(acc);
     const vs = voteStatuses[acc];
 
     ref.voteBtn.classList.remove('ready', 'active', 'waiting');
@@ -370,6 +389,7 @@
     state = { ...state, ...newState };
 
     const loadedSet = new Set(state.loaded_accounts || []);
+    const detachedSet = new Set(state.detached_accounts || []);
     const mutedSet = new Set(state.muted_accounts || []);
     const modKey = isMac ? 'Cmd' : 'Ctrl';
     const liveCount = state.twitch_live_count || 0;
@@ -378,12 +398,15 @@
     accountButtons.forEach(btn => {
       const acc = parseInt(btn.dataset.account, 10);
       const isLoaded = loadedSet.has(acc);
+      const isDetached = detachedSet.has(acc);
       btn.classList.toggle('active', acc === state.active_account && !state.is_grid && !state.is_twitch);
       const dot = btn.querySelector('.status-dot');
-      if (dot) dot.classList.toggle('online', isLoaded);
-      btn.title = isLoaded
-        ? `Conta ${acc} (${modKey}+${acc}) · Ativa · Botão direito: descarregar da RAM`
-        : `Conta ${acc} (${modKey}+${acc}) · Descarregada (0 MB RAM) · Clique para abrir`;
+      if (dot) dot.classList.toggle('online', isLoaded || isDetached);
+      btn.title = isDetached
+        ? `Conta ${acc} (${modKey}+${acc}) · Rodando em janela separada`
+        : isLoaded
+          ? `Conta ${acc} (${modKey}+${acc}) · Ativa · Botão direito: descarregar da RAM`
+          : `Conta ${acc} (${modKey}+${acc}) · Descarregada (0 MB RAM) · Clique para abrir`;
     });
 
     // Stage layout (Individual vs Grid 2x2 vs Twitch)
@@ -396,9 +419,10 @@
       const ref = panelRefs[acc];
       if (!ref) continue;
       const isLoaded = loadedSet.has(acc);
+      const isDetached = detachedSet.has(acc);
       const isMuted = state.is_muted || mutedSet.has(acc);
 
-      ref.panel.classList.toggle('loaded', isLoaded);
+      ref.panel.classList.toggle('loaded', isLoaded || isDetached);
       ref.panel.classList.toggle('visible', !state.is_twitch && (state.is_grid || acc === state.active_account));
 
       ref.livesCount.textContent = String(liveCount);
@@ -408,12 +432,21 @@
       ref.icVolOn.style.display = isMuted ? 'none' : 'block';
       ref.icVolOff.style.display = isMuted ? 'block' : 'none';
 
-      if (isLoaded) {
+      if (isDetached) {
+        ref.statusMsg.textContent = `Conta ${acc} está rodando em janela separada`;
+        ref.reopenBtn.style.display = 'none';
+        ref.focusDetachedBtn.style.display = 'inline-block';
+        ref.redockBtn.style.display = 'inline-block';
+      } else if (isLoaded) {
         ref.statusMsg.textContent = `Carregando Conta ${acc}...`;
         ref.reopenBtn.style.display = 'none';
+        ref.focusDetachedBtn.style.display = 'none';
+        ref.redockBtn.style.display = 'none';
       } else {
         ref.statusMsg.textContent = `Conta ${acc} descarregada (0 MB RAM)`;
         ref.reopenBtn.style.display = 'inline-block';
+        ref.focusDetachedBtn.style.display = 'none';
+        ref.redockBtn.style.display = 'none';
       }
       renderVoteButton(acc);
     }
@@ -454,7 +487,10 @@
     btn.addEventListener('click', () => {
       const account = parseInt(btn.dataset.account, 10);
       invokeTauri('switch_account', { account });
-      const nextLoaded = Array.from(new Set([...(state.loaded_accounts || []), account]));
+      const detachedSet = new Set(state.detached_accounts || []);
+      const nextLoaded = detachedSet.has(account)
+        ? (state.loaded_accounts || [])
+        : Array.from(new Set([...(state.loaded_accounts || []), account]));
       updateUI({ active_account: account, is_grid: false, is_twitch: false, loaded_accounts: nextLoaded });
     });
 
@@ -484,6 +520,12 @@
     });
   }
 
+  if (btnMonitor) {
+    btnMonitor.addEventListener('click', () => {
+      invokeTauri('open_mini_monitor');
+    });
+  }
+
   btnReload.addEventListener('click', () => {
     btnReload.style.transform = 'rotate(180deg)';
     setTimeout(() => {
@@ -499,13 +541,19 @@
 
   window.addEventListener('keydown', (e) => {
     const isMod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+    if (isMod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      invokeTauri('send_to_background');
+      return;
+    }
     if (isMod && !e.altKey && !e.shiftKey) {
       const key = e.key.toLowerCase();
       if (['1', '2', '3', '4'].includes(key)) {
         e.preventDefault();
         const acc = parseInt(key, 10);
         invokeTauri('switch_account', { account: acc });
-        const nextLoaded = state.loaded_accounts.includes(acc)
+        const detachedSet = new Set(state.detached_accounts || []);
+        const nextLoaded = (detachedSet.has(acc) || state.loaded_accounts.includes(acc))
           ? state.loaded_accounts
           : [...state.loaded_accounts, acc];
         updateUI({ active_account: acc, is_grid: false, is_twitch: false, loaded_accounts: nextLoaded });
@@ -521,6 +569,9 @@
         e.preventDefault();
         invokeTauri('toggle_twitch');
         updateUI({ is_twitch: !state.is_twitch });
+      } else if (key === 'm') {
+        e.preventDefault();
+        invokeTauri('open_mini_monitor');
       } else if (key === 'r') {
         e.preventDefault();
         invokeTauri('reload_active');
@@ -531,6 +582,7 @@
   // =========================================================
   // SINCRONIZAÇÃO COM BACKEND TAURI
   // =========================================================
+  const mainWinTray = document.getElementById('main-win-tray');
   const mainWinMin = document.getElementById('main-win-min');
   const mainWinMax = document.getElementById('main-win-max');
   const mainWinClose = document.getElementById('main-win-close');
@@ -550,6 +602,7 @@
       if (typeof isMax === 'boolean') updateMainMaxIcon(isMax);
     });
   }
+  if (mainWinTray) mainWinTray.addEventListener('click', () => invokeTauri('send_to_background'));
   if (mainWinMin) mainWinMin.addEventListener('click', () => invokeTauri('window_minimize'));
   if (mainWinMax) {
     mainWinMax.addEventListener('click', async () => {

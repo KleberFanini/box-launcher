@@ -90,6 +90,41 @@
       border-color: rgba(116, 68, 188, 0.4);
       color: #ddd6fe;
     }
+    .btn.active-cyan {
+      background: rgba(6, 182, 212, 0.14);
+      border-color: rgba(6, 182, 212, 0.38);
+      color: #67e8f9;
+    }
+    .claim-count-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.22);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #6ee7b7;
+      font-size: 10.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+    @keyframes claimPulseBorder {
+      0% {
+        border-color: rgba(16, 185, 129, 0.95);
+        box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.48), 0 0 22px rgba(16, 185, 129, 0.35);
+      }
+      50% {
+        border-color: rgba(52, 211, 153, 0.85);
+        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28), 0 0 28px rgba(16, 185, 129, 0.25);
+      }
+      100% {
+        border-color: var(--border);
+        box-shadow: none;
+      }
+    }
     .btn.paused {
       background: rgba(239, 68, 68, 0.11);
       border-color: rgba(239, 68, 68, 0.28);
@@ -247,8 +282,8 @@
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
     .stream-card.claim-pulse {
-      border-color: rgba(16, 185, 129, 0.75);
-      box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35), 0 0 18px rgba(16, 185, 129, 0.22);
+      border-color: rgba(16, 185, 129, 0.9);
+      animation: claimPulseBorder 1.8s ease-out forwards;
     }
     .stream-header {
       height: 30px;
@@ -398,7 +433,13 @@
     </button>
 
     <button type="button" class="btn active-eco" id="btn-auto-claim" title="Coleta automaticamente o baú de pontos de canal nos chats abertos da Twitch (mesmo em segundo plano)">
-      Auto-Baú: ON
+      <span id="auto-claim-label">Auto-Baú: ON</span>
+      <span class="claim-count-pill" id="auto-claim-count">0</span>
+    </button>
+
+    <button type="button" class="btn" id="btn-toggle-chats" title="Oculta ou exibe todos os chats simultaneamente (os players ocupam 100% da largura e o Auto-Baú continua coletando em segundo plano)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span id="toggle-chats-label">Ocultar Chats</span>
     </button>
 
     <button type="button" class="btn" id="btn-logs" title="Exibe o histórico com data, horário e live de cada baú coletado">
@@ -437,6 +478,7 @@
     (function() {
       const STORAGE_KEY = 'pokebox_twitch_channels';
       const CHATS_KEY = 'pokebox_twitch_chats';
+      const CHATS_HIDDEN_KEY = 'pokebox_twitch_chats_hidden';
       const ECO_KEY = 'pokebox_twitch_eco';
       const TAB_MUTE_KEY = 'pokebox_twitch_tab_mute';
       const AUTO_CLAIM_KEY = 'pokebox_twitch_auto_claim';
@@ -469,6 +511,7 @@
       let ecoMode = localStorage.getItem(ECO_KEY) !== 'false';
       let tabMuted = localStorage.getItem(TAB_MUTE_KEY) !== 'false';
       let autoClaim = localStorage.getItem(AUTO_CLAIM_KEY) !== 'false';
+      let chatsHidden = localStorage.getItem(CHATS_HIDDEN_KEY) === 'true';
       let logsOpen = localStorage.getItem(LOGS_OPEN_KEY) === 'true';
       let claimLogs = [];
       try {
@@ -483,6 +526,10 @@
       const grid = document.getElementById('grid');
       const btnEco = document.getElementById('btn-eco');
       const btnAutoClaim = document.getElementById('btn-auto-claim');
+      const autoClaimLabel = document.getElementById('auto-claim-label');
+      const autoClaimCount = document.getElementById('auto-claim-count');
+      const btnToggleChats = document.getElementById('btn-toggle-chats');
+      const toggleChatsLabel = document.getElementById('toggle-chats-label');
       const btnLogs = document.getElementById('btn-logs');
       const logsBtnLabel = document.getElementById('logs-btn-label');
       const logsList = document.getElementById('logs-list');
@@ -496,6 +543,7 @@
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(channels));
           localStorage.setItem(CHATS_KEY, JSON.stringify(chatChannels));
+          localStorage.setItem(CHATS_HIDDEN_KEY, String(chatsHidden));
           localStorage.setItem(ECO_KEY, String(ecoMode));
           localStorage.setItem(TAB_MUTE_KEY, String(tabMuted));
           localStorage.setItem(AUTO_CLAIM_KEY, String(autoClaim));
@@ -506,11 +554,25 @@
 
       function renderAutoClaimBtn() {
         if (!btnAutoClaim) return;
-        const suffix = claimedCount > 0
-          ? ` • ${claimedCount} ${claimedCount === 1 ? 'coletado' : 'coletados'}`
-          : '';
-        btnAutoClaim.textContent = autoClaim ? `Auto-Baú: ON${suffix}` : `Auto-Baú: OFF`;
+        if (autoClaimLabel) {
+          autoClaimLabel.textContent = autoClaim ? 'Auto-Baú: ON' : 'Auto-Baú: OFF';
+        }
+        if (autoClaimCount) {
+          autoClaimCount.textContent = String(claimedCount);
+          autoClaimCount.style.display = autoClaim || claimedCount > 0 ? 'inline-flex' : 'none';
+        }
         btnAutoClaim.classList.toggle('active-eco', autoClaim);
+      }
+
+      function renderToggleChatsBtn() {
+        if (!btnToggleChats) return;
+        if (toggleChatsLabel) {
+          toggleChatsLabel.textContent = chatsHidden ? 'Mostrar Chats' : 'Ocultar Chats';
+        }
+        btnToggleChats.classList.toggle('active-cyan', chatsHidden);
+        btnToggleChats.title = chatsHidden
+          ? 'Chats ocultados visualmente (players em 100% da largura; Auto-Baú continua coletando em segundo plano). Clique para mostrar.'
+          : 'Ocultar todos os chats simultaneamente para expandir os players em 100% da largura (Auto-Baú continua ativo).';
       }
 
       function renderLogs() {
@@ -623,6 +685,7 @@
         btnEco.textContent = ecoMode ? 'Eco 160p: ON' : 'Qualidade: Auto';
         btnEco.classList.toggle('active-eco', ecoMode);
         renderAutoClaimBtn();
+        renderToggleChatsBtn();
         renderLogs();
         if (btnTabMute) {
           btnTabMute.textContent = tabMuted ? 'Aba Mutada' : 'Som da Aba';
@@ -648,6 +711,7 @@
           scheduleSyncStreams({
             channels: [],
             chatChannels: [],
+            chatsHidden: chatsHidden,
             maximizedChannel: null,
             ecoMode: ecoMode,
             pausedAll: pausedAll,
@@ -695,14 +759,19 @@
 
           const hasChat = chatChannels.includes(ch);
           const chatBtn = document.createElement('button');
-          chatBtn.className = 'icon-btn' + (hasChat ? ' active-chat' : '');
-          chatBtn.title = hasChat ? 'Fechar Chat e Pontos' : 'Abrir Chat e Pontos';
-          chatBtn.textContent = '💬 Chat';
+          chatBtn.className = 'icon-btn' + (hasChat && !chatsHidden ? ' active-chat' : '');
+          chatBtn.title = hasChat
+            ? (chatsHidden ? 'Chat ativo em background (clique para desativar coleta neste canal)' : 'Fechar Chat e Pontos')
+            : 'Abrir Chat e Pontos (ativa Auto-Baú neste canal)';
+          chatBtn.textContent = hasChat && chatsHidden ? '💬 BG' : '💬 Chat';
           chatBtn.onclick = () => {
             if (chatChannels.includes(ch)) {
               chatChannels = chatChannels.filter(c => c !== ch);
             } else {
               chatChannels.push(ch);
+              if (chatsHidden) {
+                chatsHidden = false;
+              }
             }
             save();
             render();
@@ -758,6 +827,7 @@
         scheduleSyncStreams({
           channels: channels,
           chatChannels: chatChannels,
+          chatsHidden: chatsHidden,
           maximizedChannel: maximizedChannel,
           ecoMode: ecoMode,
           pausedAll: pausedAll,
@@ -790,6 +860,17 @@
           renderAutoClaimBtn();
           if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
             window.__TAURI__.core.invoke('set_twitch_auto_claim', { enabled: autoClaim }).catch(() => {});
+          }
+        });
+      }
+
+      if (btnToggleChats) {
+        btnToggleChats.addEventListener('click', () => {
+          chatsHidden = !chatsHidden;
+          save();
+          render();
+          if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+            window.__TAURI__.core.invoke('set_twitch_chats_hidden', { hidden: chatsHidden }).catch(() => {});
           }
         });
       }
@@ -838,6 +919,9 @@
 
       let unlistenTwitchAdd = null;
       let unlistenBonusClaimed = null;
+      let unlistenChatsHidden = null;
+      let unlistenAutoClaim = null;
+      let unlistenTabMute = null;
 
       async function initTauriTwitchBridge() {
         if (!window.__TAURI__) return;
@@ -859,9 +943,38 @@
                 }
               }
             });
+            unlistenChatsHidden = await window.__TAURI__.event.listen('twitch-chats-hidden-changed', (ev) => {
+              const next = !!ev.payload;
+              if (next !== chatsHidden) {
+                chatsHidden = next;
+                save();
+                render();
+              }
+            });
+            unlistenAutoClaim = await window.__TAURI__.event.listen('twitch-auto-claim-changed', (ev) => {
+              const next = !!ev.payload;
+              if (next !== autoClaim) {
+                autoClaim = next;
+                save();
+                renderAutoClaimBtn();
+              }
+            });
+            unlistenTabMute = await window.__TAURI__.event.listen('twitch-tab-mute-changed', (ev) => {
+              const next = !!ev.payload;
+              if (next !== tabMuted) {
+                tabMuted = next;
+                save();
+                if (btnTabMute) {
+                  btnTabMute.textContent = tabMuted ? 'Aba Mutada' : 'Som da Aba';
+                  btnTabMute.classList.toggle('paused', tabMuted);
+                  btnTabMute.classList.toggle('active-eco', !tabMuted);
+                }
+              }
+            });
           }
           if (window.__TAURI__.core && window.__TAURI__.core.invoke) {
             window.__TAURI__.core.invoke('set_twitch_auto_claim', { enabled: autoClaim }).catch(() => {});
+            window.__TAURI__.core.invoke('set_twitch_chats_hidden', { hidden: chatsHidden }).catch(() => {});
             const total = await window.__TAURI__.core.invoke('get_twitch_claimed_count');
             if (typeof total === 'number') {
               claimedCount = total;
@@ -878,6 +991,9 @@
       window.addEventListener('beforeunload', () => {
         try { if (typeof unlistenTwitchAdd === 'function') unlistenTwitchAdd(); } catch(e) {}
         try { if (typeof unlistenBonusClaimed === 'function') unlistenBonusClaimed(); } catch(e) {}
+        try { if (typeof unlistenChatsHidden === 'function') unlistenChatsHidden(); } catch(e) {}
+        try { if (typeof unlistenAutoClaim === 'function') unlistenAutoClaim(); } catch(e) {}
+        try { if (typeof unlistenTabMute === 'function') unlistenTabMute(); } catch(e) {}
       });
 
       render();

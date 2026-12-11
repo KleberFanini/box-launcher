@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::{NewWindowResponse, WebviewBuilder, WebviewWindowBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url, WebviewUrl, Window,
 };
@@ -16,6 +18,9 @@ pub const MAIN_TITLEBAR_HEIGHT: f64 = if cfg!(target_os = "macos") { 0.0 } else 
 pub const ACCOUNT_HEADER_HEIGHT: f64 = 24.0;
 pub const SIDEBAR_WIDTH_EXPANDED: f64 = 54.0;
 pub const SIDEBAR_WIDTH_COLLAPSED: f64 = 20.0;
+pub const RIGHT_RAIL_WIDTH: f64 = 0.0;
+pub const RIGHT_DRAWER_WIDTH: f64 = 0.0;
+pub const STATUSBAR_HEIGHT: f64 = 0.0;
 pub const NUM_ACCOUNTS: usize = 4;
 pub const DEFAULT_GAME_ZOOM: f64 = 0.90;
 
@@ -91,8 +96,7 @@ fn lock_unpoisoned<'a, T>(m: &'a Mutex<T>) -> std::sync::MutexGuard<'a, T> {
 /// ou tela branca travada (com cooldown de 35s para nunca entrar em loop nem interromper jogo ativo).
 pub const WATCHDOG_INIT_SCRIPT: &str = r#"
 (function() {
-    if (window.__pokeboxWatchdogInstalled) return;
-    window.__pokeboxWatchdogInstalled = true;
+    if (window !== window.top) return;
 
     const TARGET_URL = 'https://pokeafk.io';
     const COOLDOWN_MS = 35000;
@@ -253,16 +257,43 @@ fn is_valid_http_url(url_str: &str) -> Option<Url> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutMode {
+    Single,
+    SplitV,
+    SplitH,
+    Grid2x2,
+    FocusPip,
+}
+
+impl Default for LayoutMode {
+    fn default() -> Self {
+        Self::Single
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct LauncherState {
     pub active_account: usize,
+    pub split_secondary: usize,
+    pub layout_mode: LayoutMode,
     pub is_grid: bool,
+    pub focus_mode: bool,
     pub is_muted: bool,
     pub is_twitch: bool,
     pub sidebar_collapsed: bool,
+    pub right_drawer: Option<String>,
     pub always_on_top: bool,
+    pub background_mode: bool,
+    pub close_to_tray: bool,
     pub twitch_live_count: usize,
+    pub twitch_auto_claim: bool,
+    pub twitch_claimed_bonuses: u32,
+    pub twitch_tab_muted: bool,
+    pub twitch_chats_hidden: bool,
     pub loaded_accounts: Vec<usize>,
+    pub detached_accounts: Vec<usize>,
     pub muted_accounts: Vec<usize>,
 }
 
@@ -270,23 +301,87 @@ impl Default for LauncherState {
     fn default() -> Self {
         Self {
             active_account: 1,
+            split_secondary: 2,
+            layout_mode: LayoutMode::Single,
             is_grid: false,
+            focus_mode: false,
             is_muted: false,
             is_twitch: false,
             sidebar_collapsed: false,
+            right_drawer: None,
             always_on_top: false,
+            background_mode: false,
+            close_to_tray: false,
             twitch_live_count: 0,
+            twitch_auto_claim: true,
+            twitch_claimed_bonuses: 0,
+            twitch_tab_muted: true,
+            twitch_chats_hidden: false,
             loaded_accounts: Vec::new(),
+            detached_accounts: Vec::new(),
             muted_accounts: Vec::new(),
         }
     }
 }
 
 pub fn current_sidebar_width(state: &LauncherState) -> f64 {
-    if state.sidebar_collapsed {
+    if state.focus_mode {
+        0.0
+    } else if state.sidebar_collapsed {
         SIDEBAR_WIDTH_COLLAPSED
     } else {
         SIDEBAR_WIDTH_EXPANDED
+    }
+}
+
+pub fn current_right_width(state: &LauncherState) -> f64 {
+    if state.focus_mode {
+        0.0
+    } else {
+        RIGHT_RAIL_WIDTH
+            + if state.right_drawer.is_some() {
+                RIGHT_DRAWER_WIDTH
+            } else {
+                0.0
+            }
+    }
+}
+
+pub fn current_statusbar_height(state: &LauncherState) -> f64 {
+    if state.focus_mode {
+        0.0
+    } else {
+        STATUSBAR_HEIGHT
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StageMetrics {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn compute_stage_metrics(win_w: f64, win_h: f64, state: &LauncherState) -> StageMetrics {
+    let left_w = current_sidebar_width(state);
+    let right_w = current_right_width(state);
+    let bottom_h = current_statusbar_height(state);
+    StageMetrics {
+        x: left_w,
+        y: MAIN_TITLEBAR_HEIGHT,
+        width: (win_w - left_w - right_w).max(160.0),
+        height: (win_h - MAIN_TITLEBAR_HEIGHT - bottom_h).max(120.0),
+    }
+}
+
+pub fn resolve_split_secondary(active: usize, current_secondary: usize) -> usize {
+    if current_secondary >= 1 && current_secondary <= NUM_ACCOUNTS && current_secondary != active {
+        current_secondary
+    } else if active == 1 {
+        2
+    } else {
+        1
     }
 }
 
@@ -294,6 +389,7 @@ pub fn current_sidebar_width(state: &LauncherState) -> f64 {
 pub struct TwitchConfig {
     pub channels: Vec<String>,
     pub chat_channels: Vec<String>,
+    pub chats_hidden: bool,
     pub maximized_channel: Option<String>,
     pub eco_mode: bool,
     pub paused_all: bool,
@@ -301,6 +397,124 @@ pub struct TwitchConfig {
     pub auto_claim_points: bool,
     pub claimed_bonuses: u32,
     pub logs_open: bool,
+}
+
+fn de_u64_flex<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Ok(u)
+            } else if let Some(i) = n.as_i64() {
+                Ok(i.max(0) as u64)
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite() && f >= 0.0 { Ok(f.round() as u64) } else { Ok(0) }
+            } else {
+                Ok(0)
+            }
+        }
+        serde_json::Value::String(s) => Ok(s.trim().parse::<f64>().ok().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u64).unwrap_or(0)),
+        _ => Ok(0),
+    }
+}
+
+fn de_i64_flex<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i)
+            } else if let Some(u) = n.as_u64() {
+                Ok(u.min(i64::MAX as u64) as i64)
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite() { Ok(f.round() as i64) } else { Ok(0) }
+            } else {
+                Ok(0)
+            }
+        }
+        serde_json::Value::String(s) => Ok(s.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f.round() as i64).unwrap_or(0)),
+        _ => Ok(0),
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExpShareMon {
+    pub name: String,
+    pub level: u32,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub xp_gained: i64,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub xp_per_hour: i64,
+    pub xp_pct: u8,
+    pub xp_left: String,
+    pub holding: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HuntMetrics {
+    pub analyzer_open: bool,
+    pub hunting: bool,
+    pub place: String,
+    pub session_clock: String,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub net_session: i64,
+    pub net_session_text: String,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub net_per_hour: i64,
+    pub net_per_hour_text: String,
+    pub mon_name: String,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub mon_xp: i64,
+    pub mon_xp_text: String,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub mon_xp_per_hour: i64,
+    pub mon_xp_per_hour_text: String,
+    pub mon_xp_pct: u8,
+    pub mon_xp_max: bool,
+    pub mon_xp_eta: String,
+    #[serde(deserialize_with = "de_i64_flex")]
+    pub mon_total_xp: i64,
+    pub exp_share: Vec<ExpShareMon>,
+    #[serde(deserialize_with = "de_u64_flex")]
+    pub kills: u64,
+    #[serde(deserialize_with = "de_u64_flex")]
+    pub catches: u64,
+    pub shiny_seen: u32,
+    pub shiny_caught: u32,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BreedEgg {
+    pub species: String,
+    pub status: String,
+    #[serde(deserialize_with = "de_u64_flex")]
+    pub ready_at_ms: u64,
+    pub label: String,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BreedSnapshot {
+    pub has_pair: bool,
+    pub pair_names: String,
+    pub pair_ready: bool,
+    #[serde(deserialize_with = "de_u64_flex")]
+    pub pair_ready_at_ms: u64,
+    pub eggs: Vec<BreedEgg>,
+    pub ready_eggs_count: u32,
+    pub idle_eggs_count: u32,
+    pub from_eggs_only: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -315,6 +529,8 @@ pub struct VoteStatus {
     pub time_text: Option<String>,
     pub raw_text: String,
     pub vote_url: Option<String>,
+    pub hunt: Option<HuntMetrics>,
+    pub breed: Option<BreedSnapshot>,
 }
 
 #[derive(serde::Deserialize)]
@@ -337,6 +553,10 @@ struct VoteProbePayload {
     raw_text: String,
     #[serde(rename = "voteUrl", default)]
     vote_url: String,
+    #[serde(default)]
+    hunt: Option<HuntMetrics>,
+    #[serde(default)]
+    breed: Option<BreedSnapshot>,
 }
 
 // Expressão somente-leitura (passiva, zero variáveis globais, zero mutação de DOM) executada via
@@ -452,7 +672,464 @@ const VOTE_PROBE_SCRIPT: &str = r#"(() => {
     if (!voteUrl && trainerName) {
       voteUrl = 'https://topidle.com/jogo/pokeafk-445391?votar=1&playerIdentifier=' + encodeURIComponent(trainerName);
     }
-    return { loggedIn: true, trainerName, trainerSprite, trainerSpriteMeta, spriteDebug, active, ready, rawText, voteUrl };
+
+    let hunt = null;
+    try {
+      const parseNum = (raw) => {
+        if (!raw) return 0;
+        const s = String(raw).trim().toLowerCase().replace(/\/h.*$/, '').replace(/\s+/g, ' ');
+        const sign = s.includes('-') ? -1 : 1;
+        const m = s.match(/(\d[\d.,]*)\s*(bi|b|mi|m|mil|k)?/);
+        if (!m) return 0;
+        let numStr = m[1];
+        const unit = m[2] || '';
+        if (unit) {
+          if (numStr.includes(',') && numStr.includes('.')) {
+            numStr = numStr.replace(/\./g, '').replace(',', '.');
+          } else if (numStr.includes(',')) {
+            numStr = numStr.replace(',', '.');
+          }
+          const v = parseFloat(numStr) || 0;
+          const mult = (unit === 'bi' || unit === 'b') ? 1e9 : (unit === 'mi' || unit === 'm') ? 1e6 : 1e3;
+          return Math.round(sign * v * mult);
+        }
+        const digits = numStr.replace(/[^\d]/g, '');
+        return sign * (parseInt(digits, 10) || 0);
+      };
+
+      // Leitura passiva do HUD principal (sempre disponível mesmo com Análise da Caça fechada)
+      const huntBtnLbl = document.querySelector('.hunt .hud-act-l, [data-act="hunt"] .hud-act-l');
+      const hudHunting = !!(huntBtnLbl && /parar/i.test(huntBtnLbl.textContent || ''));
+      const hudMonNameWrap = document.querySelector('.hud-mon-info .hud-mon-name');
+      let hudMonName = '';
+      if (hudMonNameWrap) {
+        const spans = hudMonNameWrap.querySelectorAll(':scope > span');
+        if (spans.length >= 2) {
+          hudMonName = ((spans[0].textContent || '').trim() + ' ' + (spans[1].textContent || '').trim()).replace(/\s+/g, ' ').trim();
+        } else {
+          hudMonName = (hudMonNameWrap.textContent || '').replace(/\s+/g, ' ').trim();
+        }
+      }
+      const hudXpEl = document.querySelector('.hud-mon-info .hud-xp-line');
+      const hudXpTitle = hudXpEl ? (hudXpEl.getAttribute('title') || '') : '';
+      let hudMonTotalXp = 0;
+      const totMatch = hudXpTitle.match(/xp\s+total(?:\s+preservada)?:\s*([\d.,]+)/i);
+      if (totMatch) hudMonTotalXp = Math.max(0, parseNum(totMatch[1]));
+      const hudXpMax = /\bmax\b/i.test(hudXpEl ? (hudXpEl.textContent || '') : '') || /preservada|limite/i.test(hudXpTitle);
+      let hudXpPct = hudXpMax ? 100 : 0;
+      if (!hudXpMax && hudXpEl) {
+        const vn = parseFloat(hudXpEl.getAttribute('aria-valuenow') || '0');
+        const vm = parseFloat(hudXpEl.getAttribute('aria-valuemax') || '0');
+        if (vm > 0) {
+          hudXpPct = Math.max(0, Math.min(100, Math.round((vn / vm) * 100)));
+        } else {
+          const frac = hudXpTitle.match(/([\d.,]+)\s*\/\s*([\d.,]+)/);
+          if (frac) {
+            const a = parseNum(frac[1]);
+            const b = parseNum(frac[2]);
+            if (b > 0) hudXpPct = Math.max(0, Math.min(100, Math.round((a / b) * 100)));
+          }
+        }
+      }
+
+      // Holders de Exp. Share detectáveis no HUD mesmo sem abrir o H (nome e nível)
+      const hudShareList = [];
+      document.querySelectorAll('.hud-party-slot[title*="Exp. Share"]').forEach((slot) => {
+        const t = slot.getAttribute('title') || '';
+        const body = t.includes(':') ? t.slice(t.indexOf(':') + 1).trim() : t;
+        const parts = body.split('·').map(p => p.trim()).filter(Boolean);
+        const sName = parts[0] || '';
+        const lvPart = parts.find(p => /^nv\.?\s*\d+/i.test(p)) || '';
+        const lv = parseInt(lvPart.replace(/[^\d]/g, ''), 10) || 0;
+        if (sName) {
+          hudShareList.push({
+            name: sName,
+            level: lv,
+            xp_gained: 0,
+            xp_per_hour: 0,
+            xp_pct: 0,
+            xp_left: '',
+            holding: true
+          });
+        }
+      });
+
+      const ha = document.querySelector('[data-win="analyzer"]');
+      if (ha && !ha.hidden) {
+        const whereEl = ha.querySelector('.ha-where');
+        const stateEl = ha.querySelector('.ha-state');
+        const clockEl = ha.querySelector('[data-ha-clock]');
+        const netEl = ha.querySelector('.ha-profit-main strong');
+        const rateWrap = ha.querySelector('.ha-profit-rate');
+        const rateEl = rateWrap ? rateWrap.querySelector('b') : null;
+        const monCard = ha.querySelector('[data-ha-xp="mon"]');
+        const monNameEl = monCard ? monCard.querySelector('.ha-xp-who b') : null;
+        const monXpEl = monCard ? monCard.querySelector('.ha-xp-main strong') : null;
+        const monRateEl = monCard ? monCard.querySelector('.ha-xp-rate b') : null;
+        const monPctEl = monCard ? monCard.querySelector('.ha-xp-pct') : null;
+        const monEtaEl = monCard ? monCard.querySelector('[data-ha-eta="mon"]') : null;
+        const monAsideEl = ha.querySelector('.ha-aside-m');
+
+        const killsTile = ha.querySelector('.ha-kills');
+        const catchesTile = ha.querySelector('.ha-catches');
+        const shinyTile = ha.querySelector('.ha-shiny');
+        const killsAside = ha.querySelector('.ha-act b[title^="Abates:"]');
+        const catchesAside = ha.querySelector('.ha-act b[title^="Capturas:"]');
+
+        const netText = netEl ? (netEl.textContent || '').trim() : '';
+        const netTitle = netEl ? (netEl.getAttribute('title') || netText) : '';
+        const rateText = rateEl ? (rateEl.textContent || '').trim() : '';
+        const rateTitle = rateWrap ? (rateWrap.getAttribute('title') || rateText) : '';
+
+        const monXpText = monXpEl ? (monXpEl.textContent || '').trim() : (monAsideEl ? (monAsideEl.textContent || '').trim() : '');
+        const monXpTitle = monXpEl ? (monXpEl.getAttribute('title') || monXpText) : (monAsideEl ? (monAsideEl.getAttribute('title') || monXpText) : '');
+        const monRateText = monRateEl ? (monRateEl.textContent || '').trim() : '';
+        const pctRaw = monPctEl ? (monPctEl.textContent || '').trim() : '';
+        const monXpMax = pctRaw.toUpperCase() === 'MAX' || hudXpMax;
+        const monXpPct = monXpMax ? 100 : Math.max(0, Math.min(100, parseInt(pctRaw.replace(/[^\d]/g, ''), 10) || hudXpPct));
+
+        // Lê todos os Pokémon com Exp. Share da Análise da Caça (.ha-share-mon)
+        const expShare = [];
+        ha.querySelectorAll('.ha-share-mon').forEach((el) => {
+          const holding = !el.classList.contains('ha-share-gone');
+          const title = el.getAttribute('title') || '';
+          const parts = title.split('·').map(p => p.trim()).filter(Boolean);
+          const whoEl = el.querySelector('.ha-share-who b');
+          const lvEl = el.querySelector('.ha-share-lv');
+          const rateShareEl = el.querySelector('.ha-share-rate');
+          const leftEl = el.querySelector('.ha-share-left');
+          const barFill = el.querySelector('.ha-share-bar i');
+
+          const name = (whoEl ? whoEl.textContent.trim() : '') || (parts[0] || '');
+          const lvRaw = (lvEl ? lvEl.textContent.trim() : '') || (parts.find(p => /^nv\.?\s*\d+/i.test(p)) || '');
+          const level = parseInt(lvRaw.replace(/[^\d]/g, ''), 10) || 0;
+
+          const gainPart = parts.find(p => /xp\s+nesta\s+sess/i.test(p)) || '';
+          const ratePart = parts.find(p => /xp\/h/i.test(p)) || '';
+          const leftPart = parts.find(p => /faltam|falta|máximo|maximo/i.test(p)) || (leftEl ? leftEl.textContent.trim() : '');
+
+          const xpGained = Math.max(0, parseNum(gainPart));
+          const xpPerHour = Math.max(0, parseNum(ratePart || (rateShareEl ? rateShareEl.textContent.trim() : '')));
+          let xpPct = 0;
+          if (barFill && barFill.style && barFill.style.width) {
+            xpPct = Math.max(0, Math.min(100, Math.round(parseFloat(barFill.style.width) || 0)));
+          }
+          if (/máximo|maximo/i.test(leftPart)) xpPct = 100;
+
+          if (name) {
+            expShare.push({
+              name,
+              level,
+              xp_gained: xpGained,
+              xp_per_hour: xpPerHour,
+              xp_pct: xpPct,
+              xp_left: leftPart,
+              holding
+            });
+          }
+        });
+
+        const killsSrc = killsTile ? (killsTile.getAttribute('title') || (killsTile.querySelector('strong') && killsTile.querySelector('strong').textContent) || '') : (killsAside ? killsAside.getAttribute('title') || '' : '');
+        const catchesSrc = catchesTile ? (catchesTile.getAttribute('title') || (catchesTile.querySelector('strong') && catchesTile.querySelector('strong').textContent) || '') : (catchesAside ? catchesAside.getAttribute('title') || '' : '');
+
+        let shinySeen = 0;
+        let shinyCaught = 0;
+        if (shinyTile) {
+          const stTitle = shinyTile.getAttribute('title') || '';
+          const sm = stTitle.match(/(\d[\d.,]*)\s*vist\w*\s*[·•-]\s*(\d[\d.,]*)/i);
+          if (sm) {
+            shinySeen = Math.max(0, parseNum(sm[1]));
+            shinyCaught = Math.max(0, parseNum(sm[2]));
+          } else {
+            const stStrong = shinyTile.querySelector('strong');
+            const stSmall = shinyTile.querySelector('small');
+            shinySeen = Math.max(0, parseNum(stStrong ? stStrong.textContent : ''));
+            if (stSmall) {
+              const cm = (stSmall.textContent || '').match(/[·•]\s*(\d[\d.,]*)/);
+              if (cm) shinyCaught = Math.max(0, parseNum(cm[1]));
+            }
+          }
+        }
+
+        const hasData = !!(whereEl || netEl || monCard || clockEl);
+        if (hasData) {
+          hunt = {
+            analyzer_open: true,
+            hunting: !!(stateEl && stateEl.classList.contains('on')),
+            place: whereEl ? (whereEl.getAttribute('title') || whereEl.textContent || '').trim() : '',
+            session_clock: clockEl ? (clockEl.textContent || '').trim() : '',
+            net_session: parseNum(netTitle),
+            net_session_text: netText,
+            net_per_hour: rateText === '—' ? 0 : parseNum(rateTitle),
+            net_per_hour_text: rateText,
+            mon_name: monNameEl ? (monNameEl.textContent || '').replace(/\s+/g, ' ').trim() : hudMonName,
+            mon_xp: Math.max(0, parseNum(monXpTitle)),
+            mon_xp_text: monXpText,
+            mon_xp_per_hour: Math.max(0, parseNum(monRateText)),
+            mon_xp_per_hour_text: monRateText,
+            mon_xp_pct: monXpPct,
+            mon_xp_max: monXpMax,
+            mon_xp_eta: monEtaEl ? (monEtaEl.textContent || '').trim() : '',
+            mon_total_xp: hudMonTotalXp,
+            exp_share: expShare.length > 0 ? expShare : hudShareList,
+            kills: Math.max(0, parseNum(killsSrc)),
+            catches: Math.max(0, parseNum(catchesSrc)),
+            shiny_seen: shinySeen,
+            shiny_caught: shinyCaught
+          };
+        }
+      }
+
+      // Fallback sem precisar abrir o H: retorna status de caça + Pokémon ativo + XP total + Exp. Share holders do HUD
+      if (!hunt && (hudMonName || huntBtnLbl)) {
+        hunt = {
+          analyzer_open: false,
+          hunting: hudHunting,
+          place: '',
+          session_clock: '',
+          net_session: 0,
+          net_session_text: '',
+          net_per_hour: 0,
+          net_per_hour_text: '',
+          mon_name: hudMonName,
+          mon_xp: 0,
+          mon_xp_text: '',
+          mon_xp_per_hour: 0,
+          mon_xp_per_hour_text: '',
+          mon_xp_pct: hudXpPct,
+          mon_xp_max: hudXpMax,
+          mon_xp_eta: '',
+          mon_total_xp: hudMonTotalXp,
+          exp_share: hudShareList,
+          kills: 0,
+          catches: 0,
+          shiny_seen: 0,
+          shiny_caught: 0
+        };
+      }
+    } catch(_) {}
+
+    let breed = null;
+    try {
+      const nowMs = Date.now();
+      const parseDurMs = (text) => {
+        if (!text) return 0;
+        const s = String(text).trim().toLowerCase();
+        const hms = s.match(/(?:(\d+)\s*d\s+)?(\d{1,2}):(\d{2}):(\d{2})/);
+        if (hms) {
+          const d = parseInt(hms[1] || '0', 10);
+          const hh = parseInt(hms[2] || '0', 10);
+          const mm = parseInt(hms[3] || '0', 10);
+          const ss = parseInt(hms[4] || '0', 10);
+          return (((d * 24 + hh) * 60 + mm) * 60 + ss) * 1000;
+        }
+        let total = 0;
+        let ok = false;
+        const re = /(\d+)\s*(dias?|d|horas?|hrs?|h|min(?:utos?)?|m|seg(?:undos?)?|s)\b/gi;
+        let m;
+        while ((m = re.exec(s)) !== null) {
+          ok = true;
+          const val = parseInt(m[1], 10) || 0;
+          const u = m[2].toLowerCase();
+          if (u.startsWith('d')) total += val * 86400000;
+          else if (u.startsWith('h')) total += val * 3600000;
+          else if (u.startsWith('m')) total += val * 60000;
+          else if (u.startsWith('s')) total += val * 1000;
+        }
+        return ok ? total : 0;
+      };
+
+      // 1) Tela Mecânicas -> Breeding (.mc-pair / .mc-eggs / .mc-foods / .mc-mystery)
+      const mcPair = document.querySelector('.mc-pair');
+      const mcEggsList = document.querySelector('.mc-eggs');
+      const mcMystery = document.querySelector('.mc-mystery');
+      const isMcBreedingScreen = !!(mcPair || mcEggsList || mcMystery || document.querySelector('.mc-foods'));
+
+      // 2) Modal Casa do Criador / Ovos (.br-time / .br-egg)
+      const brEggs = document.querySelectorAll('.br-egg');
+      const brTime = Array.from(document.querySelectorAll('.br-time')).find(el => !el.closest('.br-egg')) || null;
+
+      // 3) Barra lateral de Mecânicas (mesmo sem clicar na aba Breeding!)
+      const mcRailBreed = document.querySelector('button[data-mc-go="breeding"]');
+
+      if (isMcBreedingScreen) {
+        let hasPair = false;
+        let pairNames = '';
+        let pairReady = false;
+        let pairReadyAtMs = 0;
+
+        if (mcPair) {
+          hasPair = true;
+          const mons = Array.from(mcPair.querySelectorAll('.mc-pair-mon b'))
+            .map(el => (el.textContent || '').trim())
+            .filter(Boolean);
+          pairNames = mons.join(' + ');
+          const doneEl = mcPair.querySelector('.mc-pair-done');
+          const clockEl = mcPair.querySelector('[data-mc-clock]');
+          if (doneEl) {
+            pairReady = true;
+            pairReadyAtMs = nowMs;
+          } else if (clockEl) {
+            // Usa sempre a duração restante exibida ancorada em Date.now() local (imune a diferença de relógio com o servidor)
+            const dur = parseDurMs(clockEl.textContent || '');
+            if (dur > 0) {
+              pairReadyAtMs = nowMs + dur;
+            } else {
+              const rawAt = parseInt(clockEl.getAttribute('data-mc-clock') || '0', 10);
+              if (rawAt > nowMs) pairReadyAtMs = rawAt;
+            }
+          }
+        }
+
+        const eggs = [];
+        let readyEggsCount = 0;
+        let idleEggsCount = 0;
+        document.querySelectorAll('.mc-eggs .mc-egg').forEach((li) => {
+          const spEl = li.querySelector('.mc-egg-x b');
+          const smEl = li.querySelector('.mc-egg-x small');
+          const species = spEl ? (spEl.textContent || '').trim() : 'Ovo';
+          const label = smEl ? (smEl.textContent || '').trim() : '';
+          if (li.classList.contains('is-ready') || /pronto para chocar/i.test(label)) {
+            readyEggsCount++;
+            eggs.push({ species, status: 'ready', ready_at_ms: nowMs, label: 'Pronto para chocar' });
+          } else if (li.classList.contains('is-inc') || /nasce em/i.test(label)) {
+            const clk = li.querySelector('[data-mc-clock]');
+            let readyAt = 0;
+            const dur = parseDurMs((clk ? clk.textContent : '') || label);
+            if (dur > 0) {
+              readyAt = Math.round((nowMs + dur) / 10000) * 10000;
+            } else if (clk) {
+              const rawAt = parseInt(clk.getAttribute('data-mc-clock') || '0', 10);
+              if (rawAt > nowMs) readyAt = rawAt;
+            }
+            eggs.push({ species, status: 'incubating', ready_at_ms: readyAt, label });
+          } else {
+            idleEggsCount++;
+            eggs.push({ species, status: 'idle', ready_at_ms: 0, label: label || 'Sem incubadora' });
+          }
+        });
+
+        if (mcMystery) {
+          const sm = mcMystery.querySelector('small');
+          const lbl = sm ? (sm.textContent || '').trim() : '';
+          if (/pronto para chocar/i.test(lbl)) {
+            readyEggsCount++;
+            eggs.push({ species: 'Ovo Misterioso', status: 'ready', ready_at_ms: nowMs, label: lbl });
+          } else if (/nasce em/i.test(lbl)) {
+            const dur = parseDurMs(lbl);
+            if (dur > 0) {
+              eggs.push({ species: 'Ovo Misterioso', status: 'incubating', ready_at_ms: Math.round((nowMs + dur) / 10000) * 10000, label: lbl });
+            }
+          }
+        }
+
+        breed = {
+          has_pair: hasPair,
+          pair_names: pairNames,
+          pair_ready: pairReady,
+          pair_ready_at_ms: pairReadyAtMs,
+          eggs,
+          ready_eggs_count: readyEggsCount,
+          idle_eggs_count: idleEggsCount,
+          from_eggs_only: false
+        };
+      } else if (brEggs.length > 0 || brTime) {
+        let hasPair = false;
+        let pairNames = '';
+        let pairReady = false;
+        let pairReadyAtMs = 0;
+
+        if (brTime) {
+          const txt = (brTime.textContent || '').trim();
+          if (/pronto/i.test(txt)) {
+            hasPair = true;
+            pairReady = true;
+            pairReadyAtMs = nowMs;
+          } else if (/resultado em/i.test(txt)) {
+            hasPair = true;
+            const dur = parseDurMs(txt);
+            if (dur > 0) pairReadyAtMs = Math.round((nowMs + dur) / 10000) * 10000;
+          }
+        }
+
+        const eggs = [];
+        let readyEggsCount = 0;
+        let idleEggsCount = 0;
+        brEggs.forEach((art) => {
+          const txt = (art.textContent || '').trim();
+          const bEl = art.querySelector('.mart-item-h b, .mart-item-h strong');
+          const species = bEl ? (bEl.textContent || '').trim() : 'Ovo';
+          if (/pronto para chocar/i.test(txt)) {
+            readyEggsCount++;
+            eggs.push({ species, status: 'ready', ready_at_ms: nowMs, label: 'Pronto para chocar' });
+          } else if (/nasce em/i.test(txt)) {
+            const sub = art.querySelector('.br-time .mw-sub');
+            const lbl = sub ? (sub.textContent || '').trim() : txt;
+            const dur = parseDurMs(lbl);
+            const readyAt = dur > 0 ? Math.round((nowMs + dur) / 10000) * 10000 : 0;
+            eggs.push({ species, status: 'incubating', ready_at_ms: readyAt, label: lbl });
+          } else {
+            idleEggsCount++;
+            eggs.push({ species, status: 'idle', ready_at_ms: 0, label: 'Sem incubadora' });
+          }
+        });
+
+        if (hasPair || eggs.length > 0) {
+          breed = {
+            has_pair: hasPair,
+            pair_names: pairNames,
+            pair_ready: pairReady,
+            pair_ready_at_ms: pairReadyAtMs,
+            eggs,
+            ready_eggs_count: readyEggsCount,
+            idle_eggs_count: idleEggsCount,
+            from_eggs_only: !hasPair && !brTime
+          };
+        }
+      } else if (mcRailBreed) {
+        // Fallback: usuário abriu MECÂNICAS sem clicar na aba Breeding — lê o resumo da barra lateral!
+        const railTxt = (mcRailBreed.textContent || '').replace(/\s+/g, ' ').trim();
+        const railClock = mcRailBreed.querySelector('[data-mc-clock]');
+        const dur = parseDurMs((railClock ? railClock.textContent : '') || railTxt);
+        if (/resultado pronto/i.test(railTxt)) {
+          breed = {
+            has_pair: true, pair_names: '', pair_ready: true, pair_ready_at_ms: nowMs,
+            eggs: [], ready_eggs_count: 0, idle_eggs_count: 0, from_eggs_only: false
+          };
+        } else if (/casal/i.test(railTxt) && dur > 0) {
+          breed = {
+            has_pair: true, pair_names: '', pair_ready: false, pair_ready_at_ms: nowMs + dur,
+            eggs: [], ready_eggs_count: 0, idle_eggs_count: 0, from_eggs_only: false
+          };
+        } else if (/ovo[s]?\s+pronto/i.test(railTxt)) {
+          const m = railTxt.match(/(\d+)\s+ovo/i);
+          const cnt = m ? Math.max(1, parseInt(m[1], 10)) : 1;
+          const eggs = [];
+          for (let k = 0; k < cnt; k++) eggs.push({ species: 'Ovo', status: 'ready', ready_at_ms: nowMs, label: 'Pronto para chocar' });
+          breed = {
+            has_pair: false, pair_names: '', pair_ready: false, pair_ready_at_ms: 0,
+            eggs, ready_eggs_count: cnt, idle_eggs_count: 0, from_eggs_only: false
+          };
+        } else if (/ovo\s*·/i.test(railTxt) && dur > 0) {
+          breed = {
+            has_pair: false, pair_names: '', pair_ready: false, pair_ready_at_ms: 0,
+            eggs: [{ species: 'Ovo', status: 'incubating', ready_at_ms: nowMs + dur, label: railTxt }],
+            ready_eggs_count: 0, idle_eggs_count: 0, from_eggs_only: false
+          };
+        } else if (/sem incubar/i.test(railTxt)) {
+          const m = railTxt.match(/(\d+)\s+ovo/i);
+          const cnt = m ? Math.max(1, parseInt(m[1], 10)) : 1;
+          const eggs = [];
+          for (let k = 0; k < cnt; k++) eggs.push({ species: 'Ovo', status: 'idle', ready_at_ms: 0, label: 'Sem incubadora' });
+          breed = {
+            has_pair: false, pair_names: '', pair_ready: false, pair_ready_at_ms: 0,
+            eggs, ready_eggs_count: 0, idle_eggs_count: cnt, from_eggs_only: false
+          };
+        }
+      }
+    } catch(_) {}
+
+    return { loggedIn: true, trainerName, trainerSprite, trainerSpriteMeta, spriteDebug, active, ready, rawText, voteUrl, hunt, breed };
   } catch (e) {
     return null;
   }
@@ -506,8 +1183,12 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
         return;
     }
 
-    let Ok(payload) = serde_json::from_str::<VoteProbePayload>(trimmed) else {
-        return;
+    let payload = match serde_json::from_str::<VoteProbePayload>(trimmed) {
+        Ok(p) => p,
+        Err(e) => {
+            log_debug(&format!("[PokeBox Probe {}] erro ao parsear payload: {}", account, e));
+            return;
+        }
     };
 
     let trainer_name = {
@@ -544,6 +1225,74 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
         None
     };
 
+    let app_state = app.state::<AppState>();
+    if let Some(ref url) = vote_url {
+        if let Ok(mut urls) = app_state.topidle_urls.lock() {
+            urls.insert(account, url.clone());
+        }
+    }
+
+    // Preserva o último snapshot de Breeding sincronizado para o mesmo treinador quando o modal é fechado
+    let resolved_breed = if !payload.logged_in {
+        None
+    } else if let Some(mut fresh) = payload.breed {
+        let prev_breed = {
+            let map = app_state.vote_statuses.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&account)
+                .filter(|p| p.logged_in && p.trainer_name == trainer_name)
+                .and_then(|p| p.breed.clone())
+        };
+        if let Some(prev) = prev_breed {
+            // Se abriu apenas a aba de Ovos (sem o card de casal), preserva o casal ainda ativo
+            if fresh.from_eggs_only && !fresh.has_pair && prev.has_pair {
+                fresh.has_pair = prev.has_pair;
+                fresh.pair_names = prev.pair_names.clone();
+                fresh.pair_ready = prev.pair_ready;
+                fresh.pair_ready_at_ms = prev.pair_ready_at_ms;
+            }
+            // Se veio apenas do resumo da barra lateral de Mecânicas, preserva detalhes de ovos/nomes do casal já sincronizados
+            if fresh.has_pair && fresh.pair_names.is_empty() && prev.has_pair && !prev.pair_names.is_empty() {
+                fresh.pair_names = prev.pair_names.clone();
+            }
+            if fresh.has_pair && !fresh.pair_ready && fresh.pair_ready_at_ms > 0 && prev.has_pair && prev.pair_ready_at_ms > 0 {
+                if prev.pair_ready_at_ms.abs_diff(fresh.pair_ready_at_ms) <= 15_000 {
+                    fresh.pair_ready_at_ms = prev.pair_ready_at_ms;
+                }
+            }
+            if fresh.eggs.is_empty() && !prev.eggs.is_empty() && fresh.has_pair && fresh.pair_names == prev.pair_names {
+                // Evita apagar lista detalhada de ovos quando o usuário só abriu Mecânicas na barra lateral
+                if prev.eggs.iter().any(|e| e.status == "incubating" || e.status == "ready" || e.status == "idle") {
+                    fresh.eggs = prev.eggs.clone();
+                    fresh.ready_eggs_count = prev.ready_eggs_count;
+                    fresh.idle_eggs_count = prev.idle_eggs_count;
+                }
+            }
+            fresh.from_eggs_only = false;
+            // Evita jitter de 1 minuto em ovos cujo texto só mostra horas inteiras ("Nasce em 21 h")
+            for egg in &mut fresh.eggs {
+                if egg.status == "incubating" && egg.ready_at_ms > 0 {
+                    if let Some(prev_egg) = prev.eggs.iter().find(|pe| {
+                        pe.species == egg.species
+                            && pe.status == "incubating"
+                            && pe.label == egg.label
+                            && pe.ready_at_ms > 0
+                    }) {
+                        let diff = prev_egg.ready_at_ms.abs_diff(egg.ready_at_ms);
+                        if diff <= 120_000 {
+                            egg.ready_at_ms = prev_egg.ready_at_ms;
+                        }
+                    }
+                }
+            }
+        }
+        Some(fresh)
+    } else {
+        let map = app_state.vote_statuses.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&account)
+            .filter(|p| p.logged_in && p.trainer_name == trainer_name)
+            .and_then(|p| p.breed.clone())
+    };
+
     let status = VoteStatus {
         account,
         logged_in: payload.logged_in,
@@ -555,14 +1304,9 @@ fn handle_vote_probe_result(app: &AppHandle, account: usize, result_json: &str) 
         time_text,
         raw_text: payload.raw_text,
         vote_url: vote_url.clone(),
+        hunt: if payload.logged_in { payload.hunt } else { None },
+        breed: resolved_breed,
     };
-
-    let app_state = app.state::<AppState>();
-    if let Some(ref url) = vote_url {
-        if let Ok(mut urls) = app_state.topidle_urls.lock() {
-            urls.insert(account, url.clone());
-        }
-    }
 
     let changed = {
         let mut map = app_state.vote_statuses.lock().unwrap_or_else(|e| e.into_inner());
@@ -663,6 +1407,7 @@ pub struct AppState {
     pub twitch_config: Mutex<TwitchConfig>,
     pub topidle_urls: Mutex<std::collections::HashMap<usize, String>>,
     pub vote_statuses: Mutex<std::collections::HashMap<usize, VoteStatus>>,
+    pub pending_redock_snapshots: Mutex<std::collections::HashMap<usize, (Option<String>, Option<String>)>>,
     pub next_instance_id: Mutex<usize>,
 }
 
@@ -979,9 +1724,10 @@ fn compute_twitch_grid(count: usize) -> (usize, usize) {
 fn twitch_stream_rect(
     index: usize,
     total: usize,
-    sidebar_w: f64,
+    origin_x: f64,
+    origin_y: f64,
     content_w: f64,
-    content_h: f64,
+    avail_h: f64,
 ) -> (f64, f64, f64, f64) {
     let (cols, rows) = compute_twitch_grid(total);
     let pad = 6.0;
@@ -989,10 +1735,10 @@ fn twitch_stream_rect(
     let topbar_h = 46.0;
     let card_header_h = 30.0;
 
-    let area_x = sidebar_w + pad;
-    let area_y = MAIN_TITLEBAR_HEIGHT + topbar_h + pad;
+    let area_x = origin_x + pad;
+    let area_y = origin_y + topbar_h + pad;
     let area_w = (content_w - pad * 2.0).max(100.0);
-    let area_h = (content_h - MAIN_TITLEBAR_HEIGHT - topbar_h - pad * 2.0).max(80.0);
+    let area_h = (avail_h - topbar_h - pad * 2.0).max(80.0);
 
     let cell_w = (area_w - gap * (cols.saturating_sub(1) as f64)) / (cols as f64);
     let cell_h = (area_h - gap * (rows.saturating_sub(1) as f64)) / (rows as f64);
@@ -1007,28 +1753,224 @@ fn twitch_stream_rect(
     (x, y, w, h)
 }
 
-/// Calcula automaticamente o zoom ideal no modo Grade 2x2 para garantir que cada quadrante
-/// mantenha resolução CSS de Desktop (mínimo 1280x720) e não ative o layout mobile do jogo.
+/// Calcula automaticamente o zoom ideal nos modos multi-tela para manter resolução CSS de Desktop
+/// (mínimo 1280x720) e não ativar o layout mobile do jogo.
 pub fn compute_grid_zoom(quad_w: f64, quad_h: f64) -> f64 {
     const TARGET_DESKTOP_W: f64 = 1280.0;
     const TARGET_DESKTOP_H: f64 = 720.0;
     let zoom_w = quad_w / TARGET_DESKTOP_W;
     let zoom_h = quad_h / TARGET_DESKTOP_H;
-    zoom_w.min(zoom_h).clamp(0.35, DEFAULT_GAME_ZOOM)
+    zoom_w.min(zoom_h).clamp(0.24, DEFAULT_GAME_ZOOM)
 }
 
-/// Aplica o layout atual (Modo 1 Conta, Grid 2x2 ou Aba Twitch) ajustando bounds e visibilidade
+#[derive(Clone, Copy, Debug)]
+pub struct AccountSlotRect {
+    pub account: usize,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub zoom: f64,
+}
+
+/// Calcula os retângulos exatos das webviews de contas visíveis para o `LayoutMode` atual,
+/// garantindo alinhamento pixel-perfect com o CSS Grid de `#stage` sem recarregar sessões.
+pub fn compute_account_layout_rects(
+    state: &LauncherState,
+    stage: StageMetrics,
+) -> Vec<AccountSlotRect> {
+    let pad = 6.0;
+    let gap = 6.0;
+    let border = 1.0;
+
+    match state.layout_mode {
+        LayoutMode::Single => {
+            let h = (stage.height - ACCOUNT_HEADER_HEIGHT).max(80.0);
+            vec![AccountSlotRect {
+                account: state.active_account,
+                x: stage.x,
+                y: stage.y + ACCOUNT_HEADER_HEIGHT,
+                w: stage.width.max(100.0),
+                h,
+                zoom: DEFAULT_GAME_ZOOM,
+            }]
+        }
+        LayoutMode::SplitV => {
+            let secondary = resolve_split_secondary(state.active_account, state.split_secondary);
+            let inner_w = (stage.width - pad * 2.0 - gap).max(160.0);
+            let inner_h = (stage.height - pad * 2.0).max(120.0);
+            let w1 = (inner_w / 2.0).floor();
+            let w2 = (inner_w - w1).max(80.0);
+            let wv_h = (inner_h - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(40.0);
+            let y = stage.y + pad + border + ACCOUNT_HEADER_HEIGHT;
+            let x1 = stage.x + pad + border;
+            let x2 = stage.x + pad + w1 + gap + border;
+            let rw1 = (w1 - border * 2.0).max(40.0);
+            let rw2 = (w2 - border * 2.0).max(40.0);
+            vec![
+                AccountSlotRect {
+                    account: state.active_account,
+                    x: x1,
+                    y,
+                    w: rw1,
+                    h: wv_h,
+                    zoom: compute_grid_zoom(rw1, wv_h),
+                },
+                AccountSlotRect {
+                    account: secondary,
+                    x: x2,
+                    y,
+                    w: rw2,
+                    h: wv_h,
+                    zoom: compute_grid_zoom(rw2, wv_h),
+                },
+            ]
+        }
+        LayoutMode::SplitH => {
+            let secondary = resolve_split_secondary(state.active_account, state.split_secondary);
+            let inner_w = (stage.width - pad * 2.0).max(160.0);
+            let inner_h = (stage.height - pad * 2.0 - gap).max(140.0);
+            let h1 = (inner_h / 2.0).floor();
+            let h2 = (inner_h - h1).max(70.0);
+            let x = stage.x + pad + border;
+            let rw = (inner_w - border * 2.0).max(80.0);
+            let y1 = stage.y + pad + border + ACCOUNT_HEADER_HEIGHT;
+            let y2 = stage.y + pad + h1 + gap + border + ACCOUNT_HEADER_HEIGHT;
+            let rh1 = (h1 - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(40.0);
+            let rh2 = (h2 - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(40.0);
+            vec![
+                AccountSlotRect {
+                    account: state.active_account,
+                    x,
+                    y: y1,
+                    w: rw,
+                    h: rh1,
+                    zoom: compute_grid_zoom(rw, rh1),
+                },
+                AccountSlotRect {
+                    account: secondary,
+                    x,
+                    y: y2,
+                    w: rw,
+                    h: rh2,
+                    zoom: compute_grid_zoom(rw, rh2),
+                },
+            ]
+        }
+        LayoutMode::Grid2x2 => {
+            let inner_w = (stage.width - pad * 2.0 - gap).max(160.0);
+            let inner_h = (stage.height - pad * 2.0 - gap).max(160.0);
+            let w1 = (inner_w / 2.0).floor();
+            let w2 = (inner_w - w1).max(80.0);
+            let h1 = (inner_h / 2.0).floor();
+            let h2 = (inner_h - h1).max(80.0);
+
+            let col1_x = stage.x + pad + border;
+            let col2_x = stage.x + pad + w1 + gap + border;
+            let row1_y = stage.y + pad + border + ACCOUNT_HEADER_HEIGHT;
+            let row2_y = stage.y + pad + h1 + gap + border + ACCOUNT_HEADER_HEIGHT;
+            let rw1 = (w1 - border * 2.0).max(40.0);
+            let rw2 = (w2 - border * 2.0).max(40.0);
+            let top_wv_h = (h1 - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(40.0);
+            let bot_wv_h = (h2 - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(40.0);
+
+            vec![
+                AccountSlotRect {
+                    account: 1,
+                    x: col1_x,
+                    y: row1_y,
+                    w: rw1,
+                    h: top_wv_h,
+                    zoom: compute_grid_zoom(rw1, top_wv_h),
+                },
+                AccountSlotRect {
+                    account: 2,
+                    x: col2_x,
+                    y: row1_y,
+                    w: rw2,
+                    h: top_wv_h,
+                    zoom: compute_grid_zoom(rw2, top_wv_h),
+                },
+                AccountSlotRect {
+                    account: 3,
+                    x: col1_x,
+                    y: row2_y,
+                    w: rw1,
+                    h: bot_wv_h,
+                    zoom: compute_grid_zoom(rw1, bot_wv_h),
+                },
+                AccountSlotRect {
+                    account: 4,
+                    x: col2_x,
+                    y: row2_y,
+                    w: rw2,
+                    h: bot_wv_h,
+                    zoom: compute_grid_zoom(rw2, bot_wv_h),
+                },
+            ]
+        }
+        LayoutMode::FocusPip => {
+            // 7fr (70%) principal à esquerda + 3fr (30%) com 3 miniaturas empilhadas à direita
+            let inner_w = (stage.width - pad * 2.0 - gap).max(200.0);
+            let main_w = (inner_w * 0.70).floor();
+            let pip_w = (inner_w - main_w).max(100.0);
+            let main_h = (stage.height - pad * 2.0).max(120.0);
+
+            let pip_total_h = (stage.height - pad * 2.0 - gap * 2.0).max(150.0);
+            let pip_h1 = (pip_total_h / 3.0).floor();
+            let pip_h2 = (pip_total_h / 3.0).floor();
+            let pip_h3 = (pip_total_h - pip_h1 - pip_h2).max(50.0);
+
+            let main_x = stage.x + pad + border;
+            let main_y = stage.y + pad + border + ACCOUNT_HEADER_HEIGHT;
+            let main_rw = (main_w - border * 2.0).max(80.0);
+            let main_rh = (main_h - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(40.0);
+
+            let mut rects = Vec::with_capacity(NUM_ACCOUNTS);
+            rects.push(AccountSlotRect {
+                account: state.active_account,
+                x: main_x,
+                y: main_y,
+                w: main_rw,
+                h: main_rh,
+                zoom: compute_grid_zoom(main_rw, main_rh),
+            });
+
+            let pip_x = stage.x + pad + main_w + gap + border;
+            let pip_rw = (pip_w - border * 2.0).max(40.0);
+            let pip_heights = [pip_h1, pip_h2, pip_h3];
+            let mut cur_y = stage.y + pad;
+
+            let others: Vec<usize> = (1..=NUM_ACCOUNTS)
+                .filter(|&a| a != state.active_account)
+                .collect();
+
+            for (idx, &acc) in others.iter().enumerate() {
+                let slot_h = pip_heights[idx.min(2)];
+                let wv_y = cur_y + border + ACCOUNT_HEADER_HEIGHT;
+                let wv_h = (slot_h - ACCOUNT_HEADER_HEIGHT - border * 2.0).max(32.0);
+                rects.push(AccountSlotRect {
+                    account: acc,
+                    x: pip_x,
+                    y: wv_y,
+                    w: pip_rw,
+                    h: wv_h,
+                    zoom: compute_grid_zoom(pip_rw, wv_h),
+                });
+                cur_y += slot_h + gap;
+            }
+            rects
+        }
+    }
+}
+
+/// Aplica o layout atual (Single, SplitV, SplitH, Grid2x2, FocusPip ou Multi-Twitch)
+/// ajustando apenas bounds, zoom e visibilidade sem destruir nem recarregar sessões.
 pub fn apply_layout(window: &Window, state: &LauncherState) {
     let Ok(inner_size) = window.inner_size() else { return };
     let Ok(scale_factor) = window.scale_factor() else { return };
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
-    let win_w = logical_size.width;
-    let win_h = logical_size.height;
-
-    let sidebar_w = current_sidebar_width(state);
-    let content_w = (win_w - sidebar_w).max(100.0);
-    let content_h = win_h.max(100.0);
-    let avail_h = (win_h - MAIN_TITLEBAR_HEIGHT).max(100.0);
+    let stage = compute_stage_metrics(logical_size.width, logical_size.height, state);
 
     if state.is_twitch {
         // Oculta as contas (mantendo execução em background) e exibe a aba Multi-Twitch
@@ -1040,17 +1982,17 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
         }
         if let Some(twitch_wv) = window.get_webview("twitch_view") {
             let _ = twitch_wv.set_bounds(Rect {
-                position: LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT).into(),
-                size: LogicalSize::new(content_w, avail_h).into(),
+                position: LogicalPosition::new(stage.x, stage.y).into(),
+                size: LogicalSize::new(stage.width, stage.height).into(),
             });
             set_webview_memory_low(&twitch_wv, false);
             let _ = twitch_wv.show();
         }
         let tw_cfg = lock_unpoisoned(&window.app_handle().state::<AppState>().twitch_config).clone();
         let stream_area_w = if tw_cfg.logs_open {
-            (content_w - 300.0).max(240.0)
+            (stage.width - 300.0).max(240.0)
         } else {
-            content_w
+            stage.width
         };
         let active_count = if tw_cfg.paused_all {
             0
@@ -1067,13 +2009,14 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
             let chat_label = format!("twitch_chat_{}", idx);
             if idx < active_count && (maximized_idx.is_none() || maximized_idx == Some(idx)) {
                 let (x, y, w, h) = if maximized_idx == Some(idx) {
-                    twitch_stream_rect(0, 1, sidebar_w, stream_area_w, content_h)
+                    twitch_stream_rect(0, 1, stage.x, stage.y, stream_area_w, stage.height)
                 } else {
-                    twitch_stream_rect(idx, active_count, sidebar_w, stream_area_w, content_h)
+                    twitch_stream_rect(idx, active_count, stage.x, stage.y, stream_area_w, stage.height)
                 };
                 let ch = &tw_cfg.channels[idx];
                 let has_chat = tw_cfg.chat_channels.iter().any(|c| c == ch);
-                let (player_w, chat_w) = if has_chat {
+                let show_chat = has_chat && !tw_cfg.chats_hidden;
+                let (player_w, chat_w) = if show_chat {
                     let cw = (w * 0.36).clamp(240.0, 360.0).min(w * 0.55);
                     ((w - cw).max(80.0), cw)
                 } else {
@@ -1089,7 +2032,7 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
                     let _ = wv.show();
                 }
                 if let Some(cwv) = window.get_webview(&chat_label) {
-                    if has_chat {
+                    if show_chat {
                         let _ = cwv.set_bounds(Rect {
                             position: LogicalPosition::new(x + player_w, y).into(),
                             size: LogicalSize::new(chat_w, h).into(),
@@ -1097,6 +2040,7 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
                         set_webview_memory_low(&cwv, false);
                         let _ = cwv.show();
                     } else {
+                        // Oculta visualmente mantendo o DOM vivo para o Auto-Baú continuar coletando!
                         hide_child_webview(&cwv);
                     }
                 }
@@ -1126,66 +2070,23 @@ pub fn apply_layout(window: &Window, state: &LauncherState) {
         }
     }
 
-    if state.is_grid {
-        // Modo Grid 2x2 com padding 6px e gap 6px para separação visual entre quadrantes
-        let grid_pad = 6.0;
-        let grid_gap = 6.0;
-        let inner_w = (content_w - grid_pad * 2.0 - grid_gap).max(160.0);
-        let inner_h = (avail_h - grid_pad * 2.0 - grid_gap).max(160.0);
-        let w1 = (inner_w / 2.0).floor();
-        let w2 = (inner_w - w1).max(80.0);
-        let h1 = (inner_h / 2.0).floor();
-        let h2 = (inner_h - h1).max(80.0);
-
-        let col1_x = sidebar_w + grid_pad;
-        let col2_x = sidebar_w + grid_pad + w1 + grid_gap;
-        let row1_y = MAIN_TITLEBAR_HEIGHT + grid_pad + ACCOUNT_HEADER_HEIGHT;
-        let row2_y = MAIN_TITLEBAR_HEIGHT + grid_pad + h1 + grid_gap + ACCOUNT_HEADER_HEIGHT;
-        let top_wv_h = (h1 - ACCOUNT_HEADER_HEIGHT).max(40.0);
-        let bot_wv_h = (h2 - ACCOUNT_HEADER_HEIGHT).max(40.0);
-
-        let grid_bounds = [
-            // C1: Top-Left
-            (col1_x, row1_y, w1, top_wv_h),
-            // C2: Top-Right
-            (col2_x, row1_y, w2, top_wv_h),
-            // C3: Bottom-Left
-            (col1_x, row2_y, w1, bot_wv_h),
-            // C4: Bottom-Right
-            (col2_x, row2_y, w2, bot_wv_h),
-        ];
-
-        for i in 1..=NUM_ACCOUNTS {
-            let label = format!("conta_{}", i);
-            if let Some(wv) = window.get_webview(&label) {
-                let (x, y, w, h) = grid_bounds[i - 1];
+    let slots = compute_account_layout_rects(state, stage);
+    for i in 1..=NUM_ACCOUNTS {
+        let label = format!("conta_{}", i);
+        if let Some(wv) = window.get_webview(&label) {
+            if let Some(slot) = slots.iter().find(|s| s.account == i) {
                 let _ = wv.set_bounds(Rect {
-                    position: LogicalPosition::new(x, y).into(),
-                    size: LogicalSize::new(w, h).into(),
+                    position: LogicalPosition::new(slot.x, slot.y).into(),
+                    size: LogicalSize::new(slot.w, slot.h).into(),
                 });
                 set_webview_memory_low(&wv, false);
-                let _ = wv.set_zoom(compute_grid_zoom(w, h));
+                let _ = wv.set_zoom(slot.zoom);
                 let _ = wv.show();
-            }
-        }
-    } else {
-        // Modo Individual / Tela Cheia: Conta ativa abaixo da barra de título principal e da barra da conta
-        let single_h = (avail_h - ACCOUNT_HEADER_HEIGHT).max(100.0);
-        for i in 1..=NUM_ACCOUNTS {
-            let label = format!("conta_{}", i);
-            if let Some(wv) = window.get_webview(&label) {
-                let _ = wv.set_zoom(DEFAULT_GAME_ZOOM);
-                if i == state.active_account {
-                    let _ = wv.set_bounds(Rect {
-                        position: LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT + ACCOUNT_HEADER_HEIGHT).into(),
-                        size: LogicalSize::new(content_w, single_h).into(),
-                    });
-                    set_webview_memory_low(&wv, false);
-                    let _ = wv.show();
+                if state.layout_mode == LayoutMode::Single && i == state.active_account {
                     let _ = wv.set_focus();
-                } else {
-                    hide_child_webview(&wv);
                 }
+            } else {
+                hide_child_webview(&wv);
             }
         }
     }
@@ -1200,9 +2101,7 @@ pub fn ensure_twitch_webview(app: &AppHandle, state: &LauncherState) {
     let Ok(inner_size) = window.inner_size() else { return };
     let Ok(scale_factor) = window.scale_factor() else { return };
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
-    let sidebar_w = current_sidebar_width(state);
-    let content_w = (logical_size.width - sidebar_w).max(100.0);
-    let content_h = (logical_size.height - MAIN_TITLEBAR_HEIGHT).max(100.0);
+    let stage = compute_stage_metrics(logical_size.width, logical_size.height, state);
 
     let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
         std::env::temp_dir().join("pokeafk_launcher_data")
@@ -1239,14 +2138,18 @@ pub fn ensure_twitch_webview(app: &AppHandle, state: &LauncherState) {
 
     if let Err(e) = window.add_child(
         webview_builder,
-        LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT),
-        LogicalSize::new(content_w, content_h),
+        LogicalPosition::new(stage.x, stage.y),
+        LogicalSize::new(stage.width, stage.height),
     ) {
         log_debug(&format!("[PokeBox] Erro ao criar twitch_view: {:?}", e));
     }
 }
 
 pub fn switch_account_internal(app: &AppHandle, account: usize) {
+    switch_account_with_layout_internal(app, account, false);
+}
+
+pub fn switch_account_with_layout_internal(app: &AppHandle, account: usize, keep_layout: bool) {
     if account < 1 || account > NUM_ACCOUNTS {
         return;
     }
@@ -1254,8 +2157,20 @@ pub fn switch_account_internal(app: &AppHandle, account: usize) {
     let app_state = app.state::<AppState>();
     let current_state = {
         let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_active = st.active_account;
         st.active_account = account;
-        st.is_grid = false;
+        if keep_layout {
+            if matches!(st.layout_mode, LayoutMode::SplitV | LayoutMode::SplitH)
+                && prev_active != account
+            {
+                st.split_secondary = prev_active;
+            }
+            st.split_secondary = resolve_split_secondary(st.active_account, st.split_secondary);
+        } else {
+            st.layout_mode = LayoutMode::Single;
+            st.is_grid = false;
+            st.split_secondary = resolve_split_secondary(st.active_account, st.split_secondary);
+        }
         st.is_twitch = false;
         st.clone()
     };
@@ -1291,8 +2206,10 @@ pub fn close_account_internal(app: &AppHandle, account: usize) {
                 st.active_account = next_acc;
             }
         }
+        st.split_secondary = resolve_split_secondary(st.active_account, st.split_secondary);
         if st.loaded_accounts.is_empty() {
             st.is_grid = false;
+            st.layout_mode = LayoutMode::Single;
         }
         st.clone()
     };
@@ -1304,23 +2221,92 @@ pub fn close_account_internal(app: &AppHandle, account: usize) {
     let _ = app.emit("state-changed", &current_state);
 }
 
-pub fn toggle_grid_internal(app: &AppHandle) {
+pub fn set_layout_mode_internal(app: &AppHandle, mode: LayoutMode) {
     let app_state = app.state::<AppState>();
-    let will_be_grid = {
+    let (active_acc, secondary_acc) = {
         let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
-        !st.is_grid
+        (
+            st.active_account,
+            resolve_split_secondary(st.active_account, st.split_secondary),
+        )
     };
 
-    if will_be_grid {
-        for i in 1..=NUM_ACCOUNTS {
-            let _ = ensure_single_game_view(app, i);
+    match mode {
+        LayoutMode::Single => {
+            let _ = ensure_single_game_view(app, active_acc);
+        }
+        LayoutMode::SplitV | LayoutMode::SplitH => {
+            let _ = ensure_single_game_view(app, active_acc);
+            let _ = ensure_single_game_view(app, secondary_acc);
+        }
+        LayoutMode::Grid2x2 | LayoutMode::FocusPip => {
+            for i in 1..=NUM_ACCOUNTS {
+                let _ = ensure_single_game_view(app, i);
+            }
         }
     }
 
     let current_state = {
         let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.is_grid = will_be_grid;
+        st.layout_mode = mode;
+        st.split_secondary = resolve_split_secondary(st.active_account, st.split_secondary);
+        st.is_grid = mode == LayoutMode::Grid2x2;
         st.is_twitch = false;
+        st.clone()
+    };
+
+    if let Some(win) = app.get_window("main") {
+        apply_layout(&win, &current_state);
+    }
+    let _ = app.emit("state-changed", &current_state);
+}
+
+pub fn toggle_grid_internal(app: &AppHandle) {
+    let app_state = app.state::<AppState>();
+    let next_mode = {
+        let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.layout_mode == LayoutMode::Grid2x2 {
+            LayoutMode::Single
+        } else {
+            LayoutMode::Grid2x2
+        }
+    };
+    set_layout_mode_internal(app, next_mode);
+}
+
+pub fn toggle_focus_mode_internal(app: &AppHandle) {
+    let app_state = app.state::<AppState>();
+    let current_state = {
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.focus_mode = !st.focus_mode;
+        if st.focus_mode {
+            st.right_drawer = None;
+        }
+        st.clone()
+    };
+
+    if let Some(win) = app.get_window("main") {
+        apply_layout(&win, &current_state);
+    }
+    let _ = app.emit("state-changed", &current_state);
+}
+
+pub fn toggle_right_drawer_internal(app: &AppHandle, drawer: Option<String>) {
+    let normalized = drawer
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s == "audio" || s == "settings");
+
+    let app_state = app.state::<AppState>();
+    let current_state = {
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.right_drawer == normalized {
+            st.right_drawer = None;
+        } else {
+            st.right_drawer = normalized;
+            if st.right_drawer.is_some() {
+                st.focus_mode = false;
+            }
+        }
         st.clone()
     };
 
@@ -1529,9 +2515,24 @@ pub fn reload_active_internal(app: &AppHandle) {
             if let Some(wv) = win.get_webview("twitch_view") {
                 let _ = wv.reload();
             }
-        } else if current_state.is_grid {
+        } else if matches!(
+            current_state.layout_mode,
+            LayoutMode::Grid2x2 | LayoutMode::FocusPip
+        ) {
             for i in 1..=NUM_ACCOUNTS {
                 let label = format!("conta_{}", i);
+                if let Some(wv) = win.get_webview(&label) {
+                    let _ = wv.reload();
+                }
+            }
+        } else if matches!(
+            current_state.layout_mode,
+            LayoutMode::SplitV | LayoutMode::SplitH
+        ) {
+            let secondary =
+                resolve_split_secondary(current_state.active_account, current_state.split_secondary);
+            for acc in [current_state.active_account, secondary] {
+                let label = format!("conta_{}", acc);
                 if let Some(wv) = win.get_webview(&label) {
                     let _ = wv.reload();
                 }
@@ -1546,12 +2547,28 @@ pub fn reload_active_internal(app: &AppHandle) {
 }
 
 pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), String> {
+    ensure_single_game_view_with_snapshot(app, account, None)
+}
+
+pub fn ensure_single_game_view_with_snapshot(
+    app: &AppHandle,
+    account: usize,
+    session_snapshot: Option<(Option<String>, Option<String>)>,
+) -> Result<(), String> {
     if account < 1 || account > NUM_ACCOUNTS {
         return Err("Conta inválida".to_string());
     }
 
     let app_state = app.state::<AppState>();
     let _guard = app_state.view_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Não cria webview duplicada na janela principal enquanto a conta estiver destacada em janela separada
+    {
+        let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.detached_accounts.contains(&account) {
+            return Ok(());
+        }
+    }
 
     let window = app.get_window("main").ok_or("Janela principal não encontrada")?;
     let label = format!("conta_{}", account);
@@ -1562,16 +2579,13 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     let inner_size = window.inner_size().map_err(|e| e.to_string())?;
     let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
-    let width = logical_size.width;
-    let height = (logical_size.height - ACCOUNT_HEADER_HEIGHT).max(100.0);
-    let (sidebar_w, is_muted) = {
+    let (stage, is_muted) = {
         let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
         (
-            current_sidebar_width(&st),
+            compute_stage_metrics(logical_size.width, logical_size.height, &st),
             st.is_muted || st.muted_accounts.contains(&account),
         )
     };
-    let content_w = (width - sidebar_w).max(100.0);
 
     let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
         std::env::temp_dir().join("pokeafk_launcher_data")
@@ -1582,7 +2596,13 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     ensure_dir_permissions(&profile_dir);
     log_debug(&format!("[PokeBox] Criando webview {} em {:?}", label, profile_dir));
 
-    let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
+    let (snap_url, snap_script) = session_snapshot.unwrap_or((None, None));
+    let target_url = snap_url
+        .as_deref()
+        .and_then(|u| Url::parse(u).ok())
+        .filter(|u| is_allowed_game_navigation(u))
+        .unwrap_or_else(|| DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
+    let game_url = WebviewUrl::External(target_url);
 
     let label_win = label.clone();
     let label_nav = label.clone();
@@ -1592,6 +2612,10 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
     let mut webview_builder = WebviewBuilder::new(&label, game_url)
         .initialization_script(AUDIO_INIT_SCRIPT)
         .initialization_script(WATCHDOG_INIT_SCRIPT);
+
+    if let Some(restore_js) = snap_script {
+        webview_builder = webview_builder.initialization_script(&restore_js);
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -1647,8 +2671,8 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
 
     let child_wv = window.add_child(
         webview_builder,
-        LogicalPosition::new(sidebar_w, MAIN_TITLEBAR_HEIGHT + ACCOUNT_HEADER_HEIGHT),
-        LogicalSize::new(content_w, (height - MAIN_TITLEBAR_HEIGHT - ACCOUNT_HEADER_HEIGHT).max(100.0)),
+        LogicalPosition::new(stage.x, stage.y + ACCOUNT_HEADER_HEIGHT),
+        LogicalSize::new(stage.width, (stage.height - ACCOUNT_HEADER_HEIGHT).max(80.0)),
     ).map_err(|e| {
         let err_msg = format!("Erro ao acoplar webview {}: {:?}", label, e);
         log_debug(&err_msg);
@@ -1670,7 +2694,7 @@ pub fn ensure_single_game_view(app: &AppHandle, account: usize) -> Result<(), St
         st.clone()
     };
 
-    if account != updated.active_account && !updated.is_grid {
+    if updated.is_twitch || (updated.layout_mode == LayoutMode::Single && account != updated.active_account) {
         hide_child_webview(&child_wv);
     }
     let _ = app.emit("state-changed", &updated);
@@ -1696,9 +2720,10 @@ async fn init_game_views(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn switch_account(app: AppHandle, account: usize) {
+async fn switch_account(app: AppHandle, account: usize, keep_layout: Option<bool>) {
+    let keep = keep_layout.unwrap_or(false);
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        switch_account_internal(&app, account);
+        switch_account_with_layout_internal(&app, account, keep);
     })
     .await;
 }
@@ -1717,6 +2742,45 @@ async fn toggle_grid(app: AppHandle) {
         toggle_grid_internal(&app);
     })
     .await;
+}
+
+#[tauri::command]
+async fn set_layout_mode(app: AppHandle, mode: LayoutMode) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        set_layout_mode_internal(&app, mode);
+    })
+    .await;
+}
+
+#[tauri::command]
+fn toggle_focus_mode(app: AppHandle) {
+    toggle_focus_mode_internal(&app);
+}
+
+#[tauri::command]
+fn toggle_right_drawer(app: AppHandle, drawer: Option<String>) {
+    toggle_right_drawer_internal(&app, drawer);
+}
+
+#[tauri::command]
+async fn open_next_account(app: AppHandle) -> Result<usize, String> {
+    let unloaded = {
+        let app_state = app.state::<AppState>();
+        let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        (1..=NUM_ACCOUNTS)
+            .find(|acc| !st.loaded_accounts.contains(acc) && !st.detached_accounts.contains(acc))
+    };
+
+    if let Some(acc) = unloaded {
+        let app_clone = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            switch_account_internal(&app_clone, acc);
+        })
+        .await;
+        Ok(acc)
+    } else {
+        open_instance_window(app, None).await
+    }
 }
 
 #[tauri::command]
@@ -2113,16 +3177,25 @@ fn claim_twitch_chat_points(app: &AppHandle) {
                             let handler = ExecuteScriptCompletedHandler::create(Box::new(
                                 move |hr: windows::core::Result<()>, result_json: String| -> windows::core::Result<()> {
                                     if hr.is_ok() && result_json.trim() == "true" {
-                                        let total = {
+                                        let (total, updated_state) = {
                                             let app_state = app_clone.state::<AppState>();
-                                            let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
-                                            cfg.claimed_bonuses = cfg.claimed_bonuses.saturating_add(1);
-                                            cfg.claimed_bonuses
+                                            let total_now = {
+                                                let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
+                                                cfg.claimed_bonuses = cfg.claimed_bonuses.saturating_add(1);
+                                                cfg.claimed_bonuses
+                                            };
+                                            let st_now = {
+                                                let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+                                                st.twitch_claimed_bonuses = total_now;
+                                                st.clone()
+                                            };
+                                            (total_now, st_now)
                                         };
                                         log_debug(&format!(
                                             "[PokeBox Twitch] Baú de pontos coletado em {} (total: {})",
                                             ch_name, total
                                         ));
+                                        let _ = app_clone.emit("state-changed", &updated_state);
                                         let _ = app_clone.emit(
                                             "twitch-bonus-claimed",
                                             serde_json::json!({ "channel": ch_name, "total": total }),
@@ -2151,8 +3224,17 @@ fn claim_twitch_chat_points(app: &AppHandle) {
 #[tauri::command]
 fn set_twitch_auto_claim(app: AppHandle, enabled: bool) {
     let app_state = app.state::<AppState>();
-    let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
-    cfg.auto_claim_points = enabled;
+    {
+        let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.auto_claim_points = enabled;
+    }
+    let updated = {
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.twitch_auto_claim = enabled;
+        st.clone()
+    };
+    let _ = app.emit("state-changed", &updated);
+    let _ = app.emit("twitch-auto-claim-changed", enabled);
 }
 
 #[tauri::command]
@@ -2164,11 +3246,16 @@ fn get_twitch_claimed_count(app: AppHandle) -> u32 {
 
 #[tauri::command]
 fn set_twitch_tab_mute(app: AppHandle, muted: bool) {
-    {
+    let updated = {
         let app_state = app.state::<AppState>();
-        let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.tab_muted = muted;
-    }
+        {
+            let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.tab_muted = muted;
+        }
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.twitch_tab_muted = muted;
+        st.clone()
+    };
     if let Some(window) = app.get_window("main") {
         for idx in 0..MAX_TWITCH_STREAMS {
             let label = format!("twitch_stream_{}", idx);
@@ -2177,6 +3264,27 @@ fn set_twitch_tab_mute(app: AppHandle, muted: bool) {
             }
         }
     }
+    let _ = app.emit("state-changed", &updated);
+    let _ = app.emit("twitch-tab-mute-changed", muted);
+}
+
+#[tauri::command]
+fn set_twitch_chats_hidden(app: AppHandle, hidden: bool) {
+    let updated = {
+        let app_state = app.state::<AppState>();
+        {
+            let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.chats_hidden = hidden;
+        }
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.twitch_chats_hidden = hidden;
+        st.clone()
+    };
+    if let Some(window) = app.get_window("main") {
+        apply_layout(&window, &updated);
+    }
+    let _ = app.emit("state-changed", &updated);
+    let _ = app.emit("twitch-chats-hidden-changed", hidden);
 }
 
 #[tauri::command]
@@ -2184,6 +3292,7 @@ fn sync_twitch_streams(
     app: AppHandle,
     channels: Vec<String>,
     chat_channels: Vec<String>,
+    chats_hidden: Option<bool>,
     maximized_channel: Option<String>,
     eco_mode: bool,
     paused_all: bool,
@@ -2207,12 +3316,15 @@ fn sync_twitch_streams(
         .map(|c| c.trim().to_lowercase())
         .filter(|c| sanitized.iter().any(|s| s == c));
 
+    let chats_hidden_val = chats_hidden.unwrap_or(false);
+
     let (old_channels, old_eco) = {
         let app_state = app.state::<AppState>();
         let mut cfg = app_state.twitch_config.lock().unwrap_or_else(|e| e.into_inner());
         let prev = (cfg.channels.clone(), cfg.eco_mode);
         cfg.channels = sanitized.clone();
         cfg.chat_channels = sanitized_chats.clone();
+        cfg.chats_hidden = chats_hidden_val;
         cfg.maximized_channel = sanitized_max;
         cfg.eco_mode = eco_mode;
         cfg.paused_all = paused_all;
@@ -2221,12 +3333,14 @@ fn sync_twitch_streams(
         prev
     };
 
-    // Atualiza contador de lives no estado da barra superior
+    // Atualiza contador de lives e estados Twitch no shell principal
     {
         let app_state = app.state::<AppState>();
         let updated = {
             let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
             st.twitch_live_count = if paused_all { 0 } else { sanitized.len() };
+            st.twitch_tab_muted = tab_muted;
+            st.twitch_chats_hidden = chats_hidden_val;
             st.clone()
         };
         let _ = app.emit("state-changed", &updated);
@@ -2240,9 +3354,7 @@ fn sync_twitch_streams(
         let Ok(scale_factor) = window.scale_factor() else { return };
         let logical_size = inner_size.to_logical::<f64>(scale_factor);
         let st_now = app.state::<AppState>().state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let sidebar_w = current_sidebar_width(&st_now);
-        let content_w = (logical_size.width - sidebar_w).max(100.0);
-        let content_h = logical_size.height.max(100.0);
+        let stage = compute_stage_metrics(logical_size.width, logical_size.height, &st_now);
 
         let app_data_dir = app.path().app_local_data_dir().unwrap_or_else(|_| {
             std::env::temp_dir().join("pokeafk_launcher_data")
@@ -2267,9 +3379,10 @@ fn sync_twitch_streams(
 
             let ch = &sanitized[idx];
             let has_chat = sanitized_chats.iter().any(|c| c == ch);
+            let show_chat = has_chat && !chats_hidden_val;
             let (x, y, w, h) =
-                twitch_stream_rect(idx, active_count, sidebar_w, content_w, content_h);
-            let (player_w, chat_w) = if has_chat {
+                twitch_stream_rect(idx, active_count, stage.x, stage.y, stage.width, stage.height);
+            let (player_w, chat_w) = if show_chat {
                 let cw = (w * 0.36).clamp(240.0, 360.0).min(w * 0.55);
                 ((w - cw).max(80.0), cw)
             } else {
@@ -2367,12 +3480,17 @@ fn sync_twitch_streams(
                             NewWindowResponse::Deny
                         });
 
-                        if let Err(e) = window.add_child(
+                        match window.add_child(
                             cbuilder,
                             LogicalPosition::new(x + player_w, y),
-                            LogicalSize::new(chat_w, h),
+                            LogicalSize::new(chat_w.max(240.0), h.max(120.0)),
                         ) {
-                            log_debug(&format!("[PokeBox] Erro ao criar {}: {:?}", chat_label, e));
+                            Ok(cwv) => {
+                                if !show_chat {
+                                    hide_child_webview(&cwv);
+                                }
+                            }
+                            Err(e) => log_debug(&format!("[PokeBox] Erro ao criar {}: {:?}", chat_label, e)),
                         }
                     }
                 }
@@ -2491,6 +3609,76 @@ fn window_close(window: Window) {
     let _ = window.close();
 }
 
+/// Envia a janela principal para segundo plano (Bandeja do Sistema),
+/// mantendo todas as contas PokeAFK e o Auto-Baú da Twitch rodando sem interrupção
+/// e reduzindo o alvo de memória das webviews ocultas (sem congelar timers JS).
+pub fn send_to_background_internal(app: &AppHandle) {
+    let updated = {
+        let app_state = app.state::<AppState>();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.background_mode = true;
+        st.clone()
+    };
+
+    if let Some(win) = app.get_window("main") {
+        for i in 1..=NUM_ACCOUNTS {
+            let label = format!("conta_{}", i);
+            if let Some(wv) = win.get_webview(&label) {
+                set_webview_memory_low(&wv, true);
+            }
+        }
+        if let Some(wv) = win.get_webview("twitch_view") {
+            set_webview_memory_low(&wv, true);
+        }
+        let _ = win.hide();
+    }
+
+    log_debug("[PokeBox] Janela principal enviada para segundo plano (System Tray).");
+    let _ = app.emit("state-changed", &updated);
+}
+
+/// Restaura a janela principal a partir do segundo plano (Bandeja do Sistema)
+/// e reaplica o layout ativo sem recarregar nenhuma sessão.
+pub fn restore_from_background_internal(app: &AppHandle) {
+    let updated = {
+        let app_state = app.state::<AppState>();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.background_mode = false;
+        st.clone()
+    };
+
+    if let Some(win) = app.get_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        apply_layout(&win, &updated);
+    }
+
+    log_debug("[PokeBox] Janela principal restaurada do segundo plano.");
+    let _ = app.emit("state-changed", &updated);
+}
+
+#[tauri::command]
+fn send_to_background(app: AppHandle) {
+    send_to_background_internal(&app);
+}
+
+#[tauri::command]
+fn restore_from_background(app: AppHandle) {
+    restore_from_background_internal(&app);
+}
+
+#[tauri::command]
+fn set_close_to_tray(app: AppHandle, enabled: bool) {
+    let updated = {
+        let app_state = app.state::<AppState>();
+        let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.close_to_tray = enabled;
+        st.clone()
+    };
+    let _ = app.emit("state-changed", &updated);
+}
+
 #[tauri::command]
 fn window_toggle_pin(app: AppHandle, window: Window) -> bool {
     let current = window.is_always_on_top().unwrap_or(false);
@@ -2586,19 +3774,191 @@ fn mute_instance_game(app: AppHandle, account: usize, muted: bool) {
     }
 }
 
-/// Abre uma janela autônoma/isolada com sua própria Custom Titlebar, sessão/cookies separados
-/// e controle independente de voto TopIdle (ex: "Conta 1", "Conta 5", etc.).
+/// Abre (ou foca) a janela flutuante do Mini-Monitor das 4 contas (Always on Top).
+#[tauri::command]
+async fn open_mini_monitor(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_window("mini_monitor") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let app_data_dir = app_clone.path().app_local_data_dir().unwrap_or_else(|_| {
+            std::env::temp_dir().join("pokeafk_launcher_data")
+        });
+        let ui_profile = app_data_dir.join("profiles").join("ui");
+        ensure_dir_permissions(&ui_profile);
+
+        let mut win_builder = WebviewWindowBuilder::new(
+            &app_clone,
+            "mini_monitor",
+            WebviewUrl::App("monitor.html".into()),
+        )
+        .title("PokeBox 4 · Monitor")
+        .inner_size(418.0, 482.0)
+        .min_inner_size(300.0, 156.0)
+        .decorations(false)
+        .always_on_top(true)
+        .center();
+
+        #[cfg(target_os = "windows")]
+        {
+            win_builder = win_builder
+                .data_directory(ui_profile)
+                .additional_browser_args(BROWSER_ARGS);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            win_builder = win_builder
+                .data_directory(ui_profile)
+                .data_store_identifier([0x50, 0x6F, 0x6B, 0x65, 0x55, 0x49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            win_builder = win_builder.data_directory(ui_profile);
+        }
+
+        win_builder.build().map_err(|e| format!("{:?}", e))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("{:?}", e))?
+}
+
+#[tauri::command]
+fn set_monitor_compact(window: Window, compact: bool) {
+    if compact {
+        let _ = window.set_size(LogicalSize::new(348.0, 182.0));
+    } else {
+        let _ = window.set_size(LogicalSize::new(418.0, 482.0));
+    }
+}
+
+#[tauri::command]
+async fn focus_account_from_monitor(app: AppHandle, account: usize) {
+    let app_clone = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        restore_from_background_internal(&app_clone);
+        switch_account_internal(&app_clone, account);
+    })
+    .await;
+}
+
+/// Captura rapidamente a URL atual e as chaves de `sessionStorage` + `localStorage` da webview
+/// em `pokeafk.io` antes de transferir a conta entre a janela principal e uma janela isolada,
+/// evitando qualquer perda de sessão/login durante a transferência.
+fn capture_webview_session_snapshot(wv: &tauri::Webview) -> (Option<String>, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let script = r#"(() => {
+          try {
+            const h = (location && location.hostname || '').toLowerCase();
+            if (h !== 'pokeafk.io' && !h.endsWith('.pokeafk.io')) return null;
+            const sess = [];
+            for (let i = 0; i < sessionStorage.length; i++) {
+              const k = sessionStorage.key(i);
+              if (k != null) sess.push([k, sessionStorage.getItem(k)]);
+            }
+            const loc = [];
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k != null) loc.push([k, localStorage.getItem(k)]);
+            }
+            return { href: location.href, sess, loc };
+          } catch (e) {
+            return null;
+          }
+        })()"#;
+
+        let _ = wv.with_webview(move |platform_webview| {
+            use webview2_com::ExecuteScriptCompletedHandler;
+            use windows::core::PCWSTR;
+            unsafe {
+                if let Ok(core) = platform_webview.controller().CoreWebView2() {
+                    let handler = ExecuteScriptCompletedHandler::create(Box::new(
+                        move |hr: windows::core::Result<()>, result_json: String| -> windows::core::Result<()> {
+                            if hr.is_ok() {
+                                let _ = tx.send(result_json);
+                            }
+                            Ok(())
+                        },
+                    ));
+                    let script_w: Vec<u16> = script
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let _ = core.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+                }
+            }
+        });
+
+        if let Ok(raw) = rx.recv_timeout(std::time::Duration::from_millis(450)) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && trimmed != "null" {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    let href = val
+                        .get("href")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let sess_json = val
+                        .get("sess")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                    let loc_json = val
+                        .get("loc")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+
+                    let restore_script = format!(
+                        r#"(function() {{
+                          try {{
+                            const h = (window.location && window.location.hostname || '').toLowerCase();
+                            if (h !== 'pokeafk.io' && !h.endsWith('.pokeafk.io')) return;
+                            if (window.__pbSessionRestored) return;
+                            window.__pbSessionRestored = true;
+                            const sess = {sess};
+                            for (const [k, v] of sess) {{
+                              if (typeof k === 'string' && v !== null && sessionStorage.getItem(k) === null) {{
+                                sessionStorage.setItem(k, String(v));
+                              }}
+                            }}
+                            const loc = {loc};
+                            for (const [k, v] of loc) {{
+                              if (typeof k === 'string' && v !== null && localStorage.getItem(k) === null) {{
+                                localStorage.setItem(k, String(v));
+                              }}
+                            }}
+                          }} catch(e) {{}}
+                        }})();"#,
+                        sess = sess_json,
+                        loc = loc_json
+                    );
+                    return (href, Some(restore_script));
+                }
+            }
+        }
+        (None, None)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = wv;
+        (None, None)
+    }
+}
+
+/// Transfere (destaca) uma conta da janela principal para uma janela separada preservando a sessão ativa,
+/// ou abre uma nova instância isolada extra (C5+).
 #[tauri::command]
 async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<usize, String> {
     let target_account = match account {
-        Some(acc) if acc >= 1 => acc,
-        _ => {
-            let app_state = app.state::<AppState>();
-            let mut next = app_state.next_instance_id.lock().unwrap_or_else(|e| e.into_inner());
-            let id = *next;
-            *next += 1;
-            id
-        }
+        Some(acc) if acc >= 1 && acc <= NUM_ACCOUNTS => acc,
+        _ => return Err("Apenas as 4 contas (C1–C4) são suportadas".to_string()),
     };
 
     let win_label = format!("instance_{}", target_account);
@@ -2614,6 +3974,51 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
         let win_label = format!("instance_{}", target_account);
         let wv_label = format!("instance_game_{}", target_account);
         let title = format!("Conta {}", target_account);
+
+        // 1. Se for uma das contas principais (C1–C4), transfere de forma limpa sem sessão duplicada:
+        // captura sessionStorage/localStorage + URL, fecha a webview na janela principal para liberar
+        // o WebSocket e gravar os cookies no perfil, e marca como destacada (`detached_accounts`).
+        let mut session_snapshot: (Option<String>, Option<String>) = (None, None);
+        let mut preserve_muted = false;
+
+        if target_account <= NUM_ACCOUNTS {
+            let main_label = format!("conta_{}", target_account);
+            let mut closed_from_main = false;
+
+            if let Some(main_win) = app_clone.get_window("main") {
+                if let Some(existing_wv) = main_win.get_webview(&main_label) {
+                    session_snapshot = capture_webview_session_snapshot(&existing_wv);
+                    let _ = existing_wv.close();
+                    closed_from_main = true;
+                    log_debug(&format!(
+                        "[PokeBox] Transferindo {} para janela separada (webview principal desconectada para preservar sessão)",
+                        main_label
+                    ));
+                }
+            }
+
+            let updated_state = {
+                let app_state = app_clone.state::<AppState>();
+                let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+                preserve_muted = st.is_muted || st.muted_accounts.contains(&target_account);
+                st.loaded_accounts.retain(|&x| x != target_account);
+                if !st.detached_accounts.contains(&target_account) {
+                    st.detached_accounts.push(target_account);
+                    st.detached_accounts.sort_unstable();
+                }
+                st.clone()
+            };
+
+            if let Some(main_win) = app_clone.get_window("main") {
+                apply_layout(&main_win, &updated_state);
+            }
+            let _ = app_clone.emit("state-changed", &updated_state);
+
+            if closed_from_main {
+                // Aguarda WebView2 finalizar flush de Cookies/LocalStorage e desconexão do WebSocket
+                std::thread::sleep(std::time::Duration::from_millis(350));
+            }
+        }
 
         let app_data_dir = app_clone.path().app_local_data_dir().unwrap_or_else(|_| {
             std::env::temp_dir().join("pokeafk_launcher_data")
@@ -2665,10 +4070,21 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
         let content_w = logical_size.width.max(100.0);
         let content_h = (logical_size.height - TITLEBAR_HEIGHT).max(100.0);
 
-        let game_url = WebviewUrl::External(DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
+        let target_url = session_snapshot
+            .0
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .filter(|u| is_allowed_game_navigation(u))
+            .unwrap_or_else(|| DEFAULT_URL.parse().expect("Invalid DEFAULT_URL"));
+        let game_url = WebviewUrl::External(target_url);
+
         let mut child_builder = WebviewBuilder::new(&wv_label, game_url)
             .initialization_script(AUDIO_INIT_SCRIPT)
             .initialization_script(WATCHDOG_INIT_SCRIPT);
+
+        if let Some(ref restore_js) = session_snapshot.1 {
+            child_builder = child_builder.initialization_script(restore_js);
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -2724,6 +4140,9 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
             LogicalSize::new(content_w, content_h),
         ) {
             let _ = inst_wv.set_zoom(DEFAULT_GAME_ZOOM);
+            if preserve_muted {
+                set_webview_tab_muted(&inst_wv, true);
+            }
         }
 
         let win_resize = window.clone();
@@ -2749,12 +4168,55 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
                     let _ = win_resize.emit("window-maximized-changed", is_max);
                 }
                 tauri::WindowEvent::CloseRequested { .. } => {
-                    // Destrói explicitamente a webview filha para liberar imediatamente toda a RAM da instância
+                    // Fecha a webview filha imediatamente (sem bloquear a UI thread)
                     if let Some(child) = win_resize.get_webview(&wv_label_resize) {
                         let _ = child.close();
                     }
+
                     if target_account > NUM_ACCOUNTS {
                         clear_account_vote_status(&app_close, target_account);
+                    } else {
+                        let app_redock = app_close.clone();
+                        let back_snapshot = {
+                            let app_state = app_redock.state::<AppState>();
+                            let snap = app_state
+                                .pending_redock_snapshots
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&target_account);
+                            snap
+                        };
+                        let updated_state = {
+                            let app_state = app_redock.state::<AppState>();
+                            let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+                            st.detached_accounts.retain(|&x| x != target_account);
+                            st.clone()
+                        };
+                        let _ = app_redock.emit("state-changed", &updated_state);
+
+                        // Reacopla automaticamente na janela principal se ela ainda estiver aberta
+                        if app_redock.get_window("main").is_some() {
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(350));
+                                if app_redock.get_window("main").is_some() {
+                                    let _ = ensure_single_game_view_with_snapshot(
+                                        &app_redock,
+                                        target_account,
+                                        back_snapshot,
+                                    );
+                                    let st_now = app_redock
+                                        .state::<AppState>()
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .clone();
+                                    if let Some(main_win) = app_redock.get_window("main") {
+                                        apply_layout(&main_win, &st_now);
+                                    }
+                                    let _ = app_redock.emit("state-changed", &st_now);
+                                }
+                            });
+                        }
                     }
                 }
                 _ => {}
@@ -2767,6 +4229,44 @@ async fn open_instance_window(app: AppHandle, account: Option<usize>) -> Result<
     .map_err(|e| format!("{:?}", e))?
 }
 
+/// Reacopla uma conta destacada de volta à janela principal preservando a sessão ativa.
+#[tauri::command]
+async fn redock_instance_window(app: AppHandle, account: usize) {
+    if account < 1 || account > NUM_ACCOUNTS {
+        return;
+    }
+    let app_clone = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let win_label = format!("instance_{}", account);
+        let wv_label = format!("instance_game_{}", account);
+        if let Some(inst_win) = app_clone.get_window(&win_label) {
+            if let Some(child) = inst_win.get_webview(&wv_label) {
+                let snap = capture_webview_session_snapshot(&child);
+                let app_state = app_clone.state::<AppState>();
+                app_state
+                    .pending_redock_snapshots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(account, snap);
+            }
+            let _ = inst_win.close();
+        } else {
+            {
+                let app_state = app_clone.state::<AppState>();
+                let mut st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.detached_accounts.retain(|&x| x != account);
+            }
+            switch_account_internal(&app_clone, account);
+        }
+        if let Some(main_win) = app_clone.get_window("main") {
+            let _ = main_win.unminimize();
+            let _ = main_win.show();
+            let _ = main_win.set_focus();
+        }
+    })
+    .await;
+}
+
 const APP_SHORTCUTS: &[&str] = &[
     "CmdOrControl+1",
     "CmdOrControl+2",
@@ -2776,6 +4276,8 @@ const APP_SHORTCUTS: &[&str] = &[
     "CmdOrControl+r",
     "CmdOrControl+b",
     "CmdOrControl+t",
+    "CmdOrControl+Shift+f",
+    "CmdOrControl+Shift+h",
 ];
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2799,7 +4301,11 @@ pub fn run() {
                 let text = shortcut.to_string().to_lowercase();
                 let app_handle = app.clone();
                 std::thread::spawn(move || {
-                    if text.contains('1') {
+                    if text.contains("shift") && text.contains('f') {
+                        toggle_focus_mode_internal(&app_handle);
+                    } else if text.contains("shift") && text.contains('h') {
+                        send_to_background_internal(&app_handle);
+                    } else if text.contains('1') {
                         switch_account_internal(&app_handle, 1);
                     } else if text.contains('2') {
                         switch_account_internal(&app_handle, 2);
@@ -2833,6 +4339,7 @@ pub fn run() {
             twitch_config: Mutex::new(TwitchConfig {
                 channels: Vec::new(),
                 chat_channels: Vec::new(),
+                chats_hidden: false,
                 maximized_channel: None,
                 eco_mode: true,
                 paused_all: false,
@@ -2843,6 +4350,7 @@ pub fn run() {
             }),
             topidle_urls: Mutex::new(std::collections::HashMap::new()),
             vote_statuses: Mutex::new(std::collections::HashMap::new()),
+            pending_redock_snapshots: Mutex::new(std::collections::HashMap::new()),
             next_instance_id: Mutex::new(NUM_ACCOUNTS + 1),
         })
         .invoke_handler(tauri::generate_handler![
@@ -2850,6 +4358,10 @@ pub fn run() {
             switch_account,
             close_account,
             toggle_grid,
+            set_layout_mode,
+            toggle_focus_mode,
+            toggle_right_drawer,
+            open_next_account,
             toggle_mute,
             toggle_account_mute,
             reload_account,
@@ -2864,18 +4376,26 @@ pub fn run() {
             open_twitch_login,
             set_twitch_tab_mute,
             set_twitch_auto_claim,
+            set_twitch_chats_hidden,
             get_twitch_claimed_count,
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
             window_close,
             window_toggle_pin,
+            send_to_background,
+            restore_from_background,
+            set_close_to_tray,
             get_vote_statuses,
             refresh_vote_status,
             open_topidle_vote,
             open_instance_window,
+            redock_instance_window,
             reload_instance_game,
-            mute_instance_game
+            mute_instance_game,
+            open_mini_monitor,
+            set_monitor_compact,
+            focus_account_from_monitor
         ])
         .setup(|app| {
             log_debug("[PokeBox] Setup iniciado");
@@ -2966,9 +4486,83 @@ pub fn run() {
                             let _ = gs.unregister_all();
                         }
                     }
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let should_hide = {
+                            let app_state = app_handle_clone.state::<AppState>();
+                            let st = app_state.state.lock().unwrap_or_else(|e| e.into_inner());
+                            st.close_to_tray
+                        };
+                        if should_hide {
+                            api.prevent_close();
+                            send_to_background_internal(&app_handle_clone);
+                        } else if let Some(mon) = app_handle_clone.get_window("mini_monitor") {
+                            let _ = mon.close();
+                        }
+                    }
                     _ => {}
                 }
             });
+
+            // 1.5 Ícone na Bandeja do Sistema (System Tray) para rodar em segundo plano
+            {
+                let show_item = MenuItemBuilder::with_id("tray_show", "Mostrar PokeBox 4").build(app)?;
+                let monitor_item = MenuItemBuilder::with_id("tray_monitor", "Abrir Mini-Monitor").build(app)?;
+                let mute_item = MenuItemBuilder::with_id("tray_mute", "Mutar / Desmutar Contas").build(app)?;
+                let quit_item = MenuItemBuilder::with_id("tray_quit", "Sair do PokeBox 4").build(app)?;
+                let tray_menu = MenuBuilder::new(app)
+                    .item(&show_item)
+                    .item(&monitor_item)
+                    .item(&mute_item)
+                    .separator()
+                    .item(&quit_item)
+                    .build()?;
+
+                let mut tray_builder = TrayIconBuilder::with_id("pokebox_tray")
+                    .menu(&tray_menu)
+                    .tooltip("PokeBox 4 · Farm ativo (clique para abrir)")
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| {
+                        match event.id().as_ref() {
+                            "tray_show" => {
+                                restore_from_background_internal(app);
+                            }
+                            "tray_monitor" => {
+                                let app_c = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = open_mini_monitor(app_c).await;
+                                });
+                            }
+                            "tray_mute" => {
+                                toggle_mute_internal(app);
+                            }
+                            "tray_quit" => {
+                                if let Some(mon) = app.get_window("mini_monitor") {
+                                    let _ = mon.close();
+                                }
+                                app.exit(0);
+                            }
+                            _ => {}
+                        }
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            restore_from_background_internal(tray.app_handle());
+                        }
+                    });
+
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+
+                if let Err(e) = tray_builder.build(app) {
+                    log_debug(&format!("[PokeBox] Aviso ao criar System Tray: {:?}", e));
+                }
+            }
 
             // 2. Criação em background das webviews após a inicialização da janela
             let handle_init = app.handle().clone();
@@ -2994,7 +4588,7 @@ pub fn run() {
                         }
                         probe_all_game_votes(&handle_vote_sync);
                         claim_twitch_chat_points(&handle_vote_sync);
-                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
                     }
                 });
             }
@@ -3082,7 +4676,7 @@ mod tests {
 
     #[test]
     fn test_twitch_stream_rect_bounds() {
-        let (x, y, w, h) = twitch_stream_rect(0, 1, 54.0, 1000.0, 700.0);
+        let (x, y, w, h) = twitch_stream_rect(0, 1, 54.0, MAIN_TITLEBAR_HEIGHT, 1000.0, 700.0);
         assert!(x > 54.0);
         assert!(y >= 46.0 + MAIN_TITLEBAR_HEIGHT);
         assert!(w > 900.0);
@@ -3093,10 +4687,85 @@ mod tests {
     fn test_launcher_state_default() {
         let st = LauncherState::default();
         assert_eq!(st.active_account, 1);
+        assert_eq!(st.split_secondary, 2);
+        assert_eq!(st.layout_mode, LayoutMode::Single);
         assert!(!st.is_grid);
+        assert!(!st.focus_mode);
         assert!(!st.is_twitch);
         assert!(!st.sidebar_collapsed);
+        assert!(st.right_drawer.is_none());
+        assert!(st.twitch_auto_claim);
+        assert!(!st.twitch_chats_hidden);
         assert!(st.loaded_accounts.is_empty());
+    }
+
+    #[test]
+    fn test_stage_metrics_normal_drawer_and_focus() {
+        let mut st = LauncherState::default();
+        let normal = compute_stage_metrics(1280.0, 800.0, &st);
+        assert_eq!(normal.x, SIDEBAR_WIDTH_EXPANDED);
+        assert_eq!(normal.y, MAIN_TITLEBAR_HEIGHT);
+        assert_eq!(normal.width, 1280.0 - SIDEBAR_WIDTH_EXPANDED - RIGHT_RAIL_WIDTH);
+        assert_eq!(normal.height, 800.0 - MAIN_TITLEBAR_HEIGHT - STATUSBAR_HEIGHT);
+
+        st.right_drawer = Some("audio".to_string());
+        let with_drawer = compute_stage_metrics(1280.0, 800.0, &st);
+        assert_eq!(
+            with_drawer.width,
+            1280.0 - SIDEBAR_WIDTH_EXPANDED - RIGHT_RAIL_WIDTH - RIGHT_DRAWER_WIDTH
+        );
+
+        st.focus_mode = true;
+        let focused = compute_stage_metrics(1280.0, 800.0, &st);
+        assert_eq!(focused.x, 0.0);
+        assert_eq!(focused.y, MAIN_TITLEBAR_HEIGHT);
+        assert_eq!(focused.width, 1280.0);
+        assert_eq!(focused.height, 800.0 - MAIN_TITLEBAR_HEIGHT);
+    }
+
+    #[test]
+    fn test_compute_account_layout_rects_all_presets() {
+        let mut st = LauncherState::default();
+        let stage = compute_stage_metrics(1280.0, 800.0, &st);
+
+        // Single 1x1
+        let single = compute_account_layout_rects(&st, stage);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].account, 1);
+        assert_eq!(single[0].x, stage.x);
+        assert_eq!(single[0].y, stage.y + ACCOUNT_HEADER_HEIGHT);
+
+        // SplitV 2x1
+        st.layout_mode = LayoutMode::SplitV;
+        let sv = compute_account_layout_rects(&st, stage);
+        assert_eq!(sv.len(), 2);
+        assert!(sv[1].x > sv[0].x + sv[0].w);
+        assert_eq!(sv[0].y, sv[1].y);
+
+        // SplitH 1x2
+        st.layout_mode = LayoutMode::SplitH;
+        let sh = compute_account_layout_rects(&st, stage);
+        assert_eq!(sh.len(), 2);
+        assert_eq!(sh[0].x, sh[1].x);
+        assert!(sh[1].y > sh[0].y + sh[0].h);
+
+        // Grid 2x2
+        st.layout_mode = LayoutMode::Grid2x2;
+        let g = compute_account_layout_rects(&st, stage);
+        assert_eq!(g.len(), 4);
+        assert!(g[1].x > g[0].x + g[0].w);
+        assert!(g[2].y > g[0].y + g[0].h);
+
+        // FocusPip (1 grande + 3 miniaturas à direita)
+        st.layout_mode = LayoutMode::FocusPip;
+        st.active_account = 2;
+        let pip = compute_account_layout_rects(&st, stage);
+        assert_eq!(pip.len(), 4);
+        assert_eq!(pip[0].account, 2);
+        assert!(pip[0].w > pip[1].w * 2.0);
+        assert!(pip[1].x > pip[0].x + pip[0].w);
+        assert!(pip[2].y > pip[1].y + pip[1].h);
+        assert!(pip[3].y > pip[2].y + pip[2].h);
     }
 
     #[test]
@@ -3141,5 +4810,25 @@ mod tests {
         assert!(local_storage.join("leveldb").exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_breed_snapshot_accepts_webview2_float_timestamps() {
+        let json = r#"{
+            "has_pair": true,
+            "pair_names": "RALTS + RALTS",
+            "pair_ready": false,
+            "pair_ready_at_ms": 1797027351556.0,
+            "eggs": [
+                { "species": "Ralts", "status": "incubating", "ready_at_ms": 1797023440000.0, "label": "Nasce em 21 h" }
+            ],
+            "ready_eggs_count": 0,
+            "idle_eggs_count": 1
+        }"#;
+        let parsed: BreedSnapshot = serde_json::from_str(json).expect("should parse WebView2 float timestamps");
+        assert!(parsed.has_pair);
+        assert_eq!(parsed.pair_ready_at_ms, 1797027351556);
+        assert_eq!(parsed.eggs.len(), 1);
+        assert_eq!(parsed.eggs[0].ready_at_ms, 1797023440000);
     }
 }

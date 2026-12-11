@@ -12,6 +12,13 @@ Remove-Item "$RootDir\src-tauri\target\release\pokeafk-multi-launcher.*" -Force 
 (Get-Item "$RootDir\src-tauri\build.rs").LastWriteTime = Get-Date
 
 Write-Host "Configurando ambiente de build..." -ForegroundColor Cyan
+if ((Test-Path "D:\BuildTools\bin") -and (Test-Path "D:\BuildTools\xwin-cache\xwin")) {
+    Write-Host "Detectado D:\BuildTools (rust-lld + xwin-cache)..." -ForegroundColor DarkCyan
+    $env:RC = "D:\BuildTools\bin\rc.cmd"
+    $env:PATH = "D:\BuildTools\bin;$env:USERPROFILE\.cargo\bin;$env:PATH"
+    $env:LIB = "D:\BuildTools\xwin-cache\xwin\crt\lib\x86_64;D:\BuildTools\xwin-cache\xwin\sdk\lib\ucrt\x86_64;D:\BuildTools\xwin-cache\xwin\sdk\lib\um\x86_64;$env:LIB"
+    $env:RUSTFLAGS = "-C linker=rust-lld -L D:\BuildTools\xwin-cache\xwin\crt\lib\x86_64 -L D:\BuildTools\xwin-cache\xwin\sdk\lib\ucrt\x86_64 -L D:\BuildTools\xwin-cache\xwin\sdk\lib\um\x86_64"
+}
 $CargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
 if ($CargoCmd) {
     $CargoExe = $CargoCmd.Source

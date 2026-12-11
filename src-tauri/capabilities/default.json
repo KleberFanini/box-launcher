@@ -2,8 +2,8 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for PokeAFK Multi-Launcher UI",
-  "windows": ["main", "instance_*"],
-  "webviews": ["main", "instance_*", "twitch_view"],
+  "windows": ["main", "instance_*", "mini_monitor"],
+  "webviews": ["main", "instance_*", "twitch_view", "mini_monitor"],
   "permissions": [
     "core:default",
     "core:event:default",
