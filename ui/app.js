@@ -78,9 +78,15 @@
           <div class="panel-left">
             <span class="panel-acc-dot acc-dot-${acc}" aria-hidden="true"></span>
             <div class="panel-icon">
-              <div class="panel-ball-top"></div>
-              <div class="panel-ball-center"></div>
-              <div class="panel-ball-bottom"></div>
+              <svg class="panel-prism-svg" viewBox="0 0 128 128" width="16" height="16" aria-hidden="true">
+                <rect width="128" height="128" rx="28" fill="#191628"/>
+                <rect x="20" y="20" width="39" height="39" rx="11" fill="#a855f7"/>
+                <rect x="69" y="20" width="39" height="39" rx="11" fill="#22d3ee"/>
+                <rect x="20" y="69" width="39" height="39" rx="11" fill="#06b6d4" opacity="0.72"/>
+                <rect x="69" y="69" width="39" height="39" rx="11" fill="#7c3aed" opacity="0.8"/>
+                <circle cx="64" cy="64" r="22" fill="#0e0e14"/>
+                <path d="M64 42 L69.5 58.5 L86 64 L69.5 69.5 L64 86 L58.5 69.5 L42 64 L58.5 58.5 Z" fill="#f59e0b"/>
+              </svg>
               <div class="panel-sprite-clip">
                 <span class="panel-sprite-bg"></span>
                 <img class="panel-sprite-img" alt="" />
@@ -690,7 +696,7 @@
       if (sysMonitor) {
         const procs = stats.proc_count || 1;
         const totalGb = typeof stats.ram_total_gb === 'number' ? stats.ram_total_gb.toFixed(1) : '?';
-        sysMonitor.title = `PokeBox 4: CPU ${cpu}% | RAM ${ramMb} MB (${ramPct}% de ${totalGb} GB) • ${procs} processos`;
+        sysMonitor.title = `LightDeck: CPU ${cpu}% | RAM ${ramMb} MB (${ramPct}% de ${totalGb} GB) • ${procs} processos`;
       }
     } finally {
       isPollingStats = false;

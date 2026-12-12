@@ -30,9 +30,15 @@
     <div class="titlebar-left">
       <div class="tb-identity" data-tauri-drag-region>
         <div class="tb-app-icon">
-          <div class="tb-ball-top"></div>
-          <div class="tb-ball-center"></div>
-          <div class="tb-ball-bottom"></div>
+          <svg viewBox="0 0 128 128" width="18" height="18" aria-hidden="true">
+            <rect width="128" height="128" rx="28" fill="#191628"/>
+            <rect x="20" y="20" width="39" height="39" rx="11" fill="#a855f7"/>
+            <rect x="69" y="20" width="39" height="39" rx="11" fill="#22d3ee"/>
+            <rect x="20" y="69" width="39" height="39" rx="11" fill="#06b6d4" opacity="0.72"/>
+            <rect x="69" y="69" width="39" height="39" rx="11" fill="#7c3aed" opacity="0.8"/>
+            <circle cx="64" cy="64" r="22" fill="#0e0e14"/>
+            <path d="M64 42 L69.5 58.5 L86 64 L69.5 69.5 L64 86 L58.5 69.5 L42 64 L58.5 58.5 Z" fill="#f59e0b"/>
+          </svg>
           <span class="tb-online-dot"></span>
         </div>
         <span class="tb-title" id="inst-title" data-tauri-drag-region>Conta 1</span>
@@ -58,7 +64,7 @@
       <div class="tb-sep"></div>
 
       <div class="tb-utils">
-        <button class="tb-icon-btn" id="btn-dock" title="Trazer esta conta de volta para a janela principal do PokeBox 4" style="display: none;">
+        <button class="tb-icon-btn" id="btn-dock" title="Trazer esta conta de volta para a janela principal do LightDeck" style="display: none;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 10 4 15 9 20"></polyline>
             <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>

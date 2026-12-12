@@ -22,3 +22,6 @@ $RECYCLE.BIN/
 
 # Perfis locais do WebView2
 **/profiles/
+
+# Site LightDeck (gerenciado separadamente)
+site/

@@ -3539,7 +3539,7 @@ fn open_twitch_login_window(app: &AppHandle, url_str: &str) {
             "twitch_login_popup",
             WebviewUrl::External(parsed_url),
         )
-        .title("PokeBox 4 - Conta Twitch")
+        .title("LightDeck - Conta Twitch")
         .inner_size(520.0, 720.0)
         .min_inner_size(420.0, 560.0)
         .center();
@@ -3797,7 +3797,7 @@ async fn open_mini_monitor(app: AppHandle) -> Result<(), String> {
             "mini_monitor",
             WebviewUrl::App("monitor.html".into()),
         )
-        .title("PokeBox 4 · Monitor")
+        .title("LightDeck · Monitor")
         .inner_size(418.0, 482.0)
         .min_inner_size(300.0, 156.0)
         .decorations(false)
@@ -4415,7 +4415,7 @@ pub fn run() {
 
             log_debug(&format!("[PokeBox] Criando WebviewWindow principal em {:?}", ui_profile));
             let mut webview_win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("PokeBox 4")
+                .title("LightDeck")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 600.0);
 
@@ -4505,10 +4505,10 @@ pub fn run() {
 
             // 1.5 Ícone na Bandeja do Sistema (System Tray) para rodar em segundo plano
             {
-                let show_item = MenuItemBuilder::with_id("tray_show", "Mostrar PokeBox 4").build(app)?;
+                let show_item = MenuItemBuilder::with_id("tray_show", "Mostrar LightDeck").build(app)?;
                 let monitor_item = MenuItemBuilder::with_id("tray_monitor", "Abrir Mini-Monitor").build(app)?;
                 let mute_item = MenuItemBuilder::with_id("tray_mute", "Mutar / Desmutar Contas").build(app)?;
-                let quit_item = MenuItemBuilder::with_id("tray_quit", "Sair do PokeBox 4").build(app)?;
+                let quit_item = MenuItemBuilder::with_id("tray_quit", "Sair do LightDeck").build(app)?;
                 let tray_menu = MenuBuilder::new(app)
                     .item(&show_item)
                     .item(&monitor_item)
@@ -4519,7 +4519,7 @@ pub fn run() {
 
                 let mut tray_builder = TrayIconBuilder::with_id("pokebox_tray")
                     .menu(&tray_menu)
-                    .tooltip("PokeBox 4 · Farm ativo (clique para abrir)")
+                    .tooltip("LightDeck · Farm ativo (clique para abrir)")
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| {
                         match event.id().as_ref() {

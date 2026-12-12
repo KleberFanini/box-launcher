@@ -39,6 +39,20 @@ Write-Host "Compilando PokeAFK Launcher (Release)..." -ForegroundColor Yellow
 if ($LASTEXITCODE -ne 0) { throw "Falha na compilação release do src-tauri" }
 
 Write-Host "Compilando PokeAFK Iniciador com Ícone (Release)..." -ForegroundColor Yellow
+if (Test-Path "$RootDir\src-tauri\icons\icon.ico") {
+    Copy-Item "$RootDir\src-tauri\icons\icon.ico" "$RootDir\iniciador\icon.ico" -Force
+}
+if ((Test-Path "D:\BuildTools\bin\rc.ps1") -and (Test-Path "$RootDir\iniciador\icon.ico")) {
+    $tmpRc = "$RootDir\iniciador\_tmp_icon.rc"
+    Set-Content -Path $tmpRc -Value '1 ICON "iniciador\\icon.ico"' -Encoding UTF8
+    Push-Location $RootDir
+    try {
+        & powershell.exe -ExecutionPolicy Bypass -NoProfile -File "D:\BuildTools\bin\rc.ps1" "/fo$RootDir\iniciador\icon.res" "$tmpRc"
+    } finally {
+        Pop-Location
+    }
+    Remove-Item $tmpRc -Force -ErrorAction SilentlyContinue
+}
 Remove-Item "$RootDir\iniciador\target\release\pokeafk-iniciador.*" -Force -ErrorAction SilentlyContinue
 & $CargoExe build --release --manifest-path "$RootDir\iniciador\Cargo.toml"
 if ($LASTEXITCODE -ne 0) { throw "Falha na compilação release do iniciador" }

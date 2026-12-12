@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PokeBox 4 · Monitor</title>
+  <title>LightDeck · Monitor</title>
   <style>
     * {
       box-sizing: border-box;
@@ -78,36 +78,19 @@
     }
 
     .mon-logo {
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      border: 1.5px solid #ef4444;
-      position: relative;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
       overflow: hidden;
       flex-shrink: 0;
-      background: #ef4444;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
-    .mon-logo::after {
-      content: '';
-      position: absolute;
-      bottom: 0;
-      left: 0;
-      width: 100%;
-      height: 50%;
-      background: #f8fafc;
-    }
-    .mon-logo::before {
-      content: '';
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      width: 4px;
-      height: 4px;
-      border-radius: 50%;
-      background: #1e293b;
-      border: 1.2px solid #fff;
-      z-index: 2;
+    .mon-logo svg {
+      width: 16px;
+      height: 16px;
+      display: block;
     }
 
     .mon-title {
@@ -346,11 +329,19 @@
     }
 
     .acc-avatar .fallback-ball {
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-      border: 1.5px solid #ef4444;
-      background: linear-gradient(to bottom, #ef4444 50%, #ffffff 50%);
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .acc-avatar .fallback-ball svg {
+      width: 14px;
+      height: 14px;
+      display: block;
     }
 
     .acc-avatar.has-sprite .fallback-ball { display: none; }
@@ -649,8 +640,18 @@
 <body>
   <header class="mon-bar" data-tauri-drag-region>
     <div class="mon-bar-left" data-tauri-drag-region>
-      <span class="mon-logo" aria-hidden="true"></span>
-      <span class="mon-title mon-title-full" data-tauri-drag-region>PokeBox 4 · Monitor</span>
+      <span class="mon-logo" aria-hidden="true">
+        <svg viewBox="0 0 128 128">
+          <rect width="128" height="128" rx="28" fill="#191628"/>
+          <rect x="20" y="20" width="39" height="39" rx="11" fill="#a855f7"/>
+          <rect x="69" y="20" width="39" height="39" rx="11" fill="#22d3ee"/>
+          <rect x="20" y="69" width="39" height="39" rx="11" fill="#06b6d4" opacity="0.72"/>
+          <rect x="69" y="69" width="39" height="39" rx="11" fill="#7c3aed" opacity="0.8"/>
+          <circle cx="64" cy="64" r="22" fill="#0e0e14"/>
+          <path d="M64 42 L69.5 58.5 L86 64 L69.5 69.5 L64 86 L58.5 69.5 L42 64 L58.5 58.5 Z" fill="#f59e0b"/>
+        </svg>
+      </span>
+      <span class="mon-title mon-title-full" data-tauri-drag-region>LightDeck · Monitor</span>
       <span class="mon-compact-summary" id="compact-summary" data-tauri-drag-region>
         <span>Monitor</span>
         <span class="cs-profit" id="cs-profit">+₽0/h</span>
@@ -1124,7 +1125,7 @@
           const card = document.createElement('article');
           card.className = 'acc-card';
           card.dataset.acc = String(acc);
-          card.title = `Clique para focar a Conta ${acc} no PokeBox 4`;
+          card.title = `Clique para focar a Conta ${acc} no LightDeck`;
 
           let statusPillHtml = '<span class="acc-pill idle">Off</span>';
           if (isLoaded && !loggedIn) {
@@ -1227,7 +1228,17 @@
             <div class="acc-top">
               <div class="acc-id">
                 <div class="acc-avatar">
-                  <span class="fallback-ball"></span>
+                  <span class="fallback-ball">
+                    <svg viewBox="0 0 128 128" aria-hidden="true">
+                      <rect width="128" height="128" rx="28" fill="#191628"/>
+                      <rect x="20" y="20" width="39" height="39" rx="11" fill="#a855f7"/>
+                      <rect x="69" y="20" width="39" height="39" rx="11" fill="#22d3ee"/>
+                      <rect x="20" y="69" width="39" height="39" rx="11" fill="#06b6d4" opacity="0.72"/>
+                      <rect x="69" y="69" width="39" height="39" rx="11" fill="#7c3aed" opacity="0.8"/>
+                      <circle cx="64" cy="64" r="22" fill="#0e0e14"/>
+                      <path d="M64 42 L69.5 58.5 L86 64 L69.5 69.5 L64 86 L58.5 69.5 L42 64 L58.5 58.5 Z" fill="#f59e0b"/>
+                    </svg>
+                  </span>
                   <span class="acc-sprite-bg"></span>
                   <img class="acc-sprite-img" alt="" />
                 </div>
@@ -1269,7 +1280,7 @@
           // --- Linha Super Compacta ---
           const row = document.createElement('div');
           row.className = 'compact-row';
-          row.title = `Clique para focar a Conta ${acc} no PokeBox 4`;
+          row.title = `Clique para focar a Conta ${acc} no LightDeck`;
 
           const dotCls = h ? (h.hunting ? 'hunting' : 'paused') : '';
           const shortMon = promoteShare && primaryShare
